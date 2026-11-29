@@ -661,6 +661,12 @@ export const adminModerationRouter = createTRPCRouter({
           price: t.priceMinor,
           status: (t.sold >= t.quantity ? 'sold-out' : 'active') as
             'sold-out' | 'active' | 'early',
+          // A table tier's layout, for the reviewer to see what is on sale.
+          kind: t.kind,
+          bookingMode: t.bookingMode,
+          seatsPerTable: t.seatsPerTable,
+          tablePrefix: t.tablePrefix,
+          tablePriceMinor: t.tablePriceMinor,
         })),
         vendors: vendorRows.map((v) => ({
           id: v.id,
@@ -906,6 +912,11 @@ export const adminModerationRouter = createTRPCRouter({
           quantity: ticketTiers.quantity,
           priceMinor: ticketTiers.priceMinor,
           sold: ticketTiers.sold,
+          kind: ticketTiers.kind,
+          bookingMode: ticketTiers.bookingMode,
+          seatsPerTable: ticketTiers.seatsPerTable,
+          tablePrefix: ticketTiers.tablePrefix,
+          tablePriceMinor: ticketTiers.tablePriceMinor,
         })
         .from(ticketTiers)
         .where(eq(ticketTiers.eventId, ev.id))
@@ -967,7 +978,11 @@ export const adminModerationRouter = createTRPCRouter({
       // edit shrinks has sold more in the meantime it throws BAD_REQUEST and the
       // transaction rolls back, leaving the edit pending for the organizer to fix.
       await ctx.db.transaction(async (tx) => {
-        await applyEventEdit(tx, ev.id, payload)
+        await applyEventEdit(tx, ev.id, payload, {
+          type: 'admin',
+          id: ctx.session.user.id,
+          name: ctx.session.user.name,
+        })
         await tx
           .update(events)
           .set({ pendingChanges: null, pendingSubmittedAt: null })

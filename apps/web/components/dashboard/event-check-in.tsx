@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -36,7 +36,14 @@ function extractTicketCode(raw: string): string | null {
 }
 
 type ScanResult =
-  | { kind: 'checked-in'; name: string; tierName: string; repeat: boolean }
+  | {
+      kind: 'checked-in'
+      name: string
+      tierName: string
+      // 'Table G-001 · Seat 3' for a table tier's pass, worded by the server.
+      seat: string | null
+      repeat: boolean
+    }
   | { kind: 'error'; message: string }
 
 type CameraState = 'starting' | 'ready' | 'unsupported' | 'denied' | 'failed'
@@ -69,6 +76,7 @@ export function EventCheckIn({ id }: { id: string }) {
           kind: 'checked-in',
           name: res.name,
           tierName: res.tierName,
+          seat: res.seat,
           repeat: !res.changed,
         })
         navigator.vibrate?.(res.changed ? 120 : [40, 60, 40])
@@ -234,7 +242,7 @@ export function EventCheckIn({ id }: { id: string }) {
               )}
               strokeWidth={2}
             />
-            <div className="flex flex-col">
+            <div className="flex min-w-0 flex-col">
               {result.kind === 'error' ? (
                 <span className="text-foreground text-sm font-semibold">
                   {result.message}
@@ -247,6 +255,12 @@ export function EventCheckIn({ id }: { id: string }) {
                       : 'Checked in'}{' '}
                     · {result.name}
                   </span>
+                  {/* Where to send the guest — the line the door reads. */}
+                  {result.seat ? (
+                    <span className="font-heading text-foreground my-1 text-xl leading-tight font-bold tracking-tight md:text-2xl">
+                      <SeatText seat={result.seat} />
+                    </span>
+                  ) : null}
                   <span className="text-muted-foreground text-xs">
                     {result.tierName}
                   </span>
@@ -265,4 +279,16 @@ export function EventCheckIn({ id }: { id: string }) {
       </section>
     </div>
   )
+}
+
+// A seat line ('Table G-001 · Seat 3') that wraps only after its '·'. Left to
+// itself, a narrow phone breaks it inside the table label ('Table G-' /
+// '001 · Seat 3') or strands the seat number on a line of its own.
+function SeatText({ seat }: { seat: string }) {
+  return seat.split(' · ').map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 ? '\u00a0· ' : null}
+      <span className="whitespace-nowrap">{part}</span>
+    </Fragment>
+  ))
 }

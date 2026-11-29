@@ -9,6 +9,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CheckmarkCircle02Icon,
+  TicketXIcon,
 } from '@hugeicons/core-free-icons'
 
 import { cn } from '@ticketur/ui/lib/utils'
@@ -125,8 +126,13 @@ export function EventGuestList({ eventId }: { eventId: string }) {
                 </tr>
               ) : (
                 rows.map((guest) => (
-                  <tr key={guest.id} className="text-sm">
-                    <td className="px-5 py-4">
+                  <tr
+                    key={guest.id}
+                    className={cn('text-sm', guest.revoked && 'bg-muted/40')}
+                  >
+                    <td
+                      className={cn('px-5 py-4', guest.revoked && 'opacity-60')}
+                    >
                       <div className="flex flex-col">
                         <span className="text-foreground font-semibold">
                           {guest.name}
@@ -134,19 +140,64 @@ export function EventGuestList({ eventId }: { eventId: string }) {
                         <span className="text-muted-foreground text-xs">
                           {guest.email}
                         </span>
+                        {guest.seat ? (
+                          <span
+                            className={cn(
+                              'mt-1.5 inline-flex w-fit rounded-md px-2 py-0.5 text-xs font-semibold whitespace-nowrap',
+                              guest.revoked
+                                ? 'bg-muted text-muted-foreground'
+                                : 'bg-primary/10 text-primary'
+                            )}
+                          >
+                            {guest.seat}
+                          </span>
+                        ) : null}
                       </div>
                     </td>
-                    <td className="text-foreground px-5 py-4 whitespace-nowrap">
+                    <td
+                      className={cn(
+                        'text-foreground px-5 py-4 whitespace-nowrap',
+                        guest.revoked && 'opacity-60'
+                      )}
+                    >
                       {guest.tierName}
                     </td>
-                    <td className="text-muted-foreground px-5 py-4 font-mono text-xs whitespace-nowrap">
+                    <td
+                      className={cn(
+                        'text-muted-foreground px-5 py-4 font-mono text-xs whitespace-nowrap',
+                        guest.revoked && 'opacity-60'
+                      )}
+                    >
                       {guest.code.slice(0, 8).toUpperCase()}
                     </td>
-                    <td className="text-foreground px-5 py-4 whitespace-nowrap">
+                    <td
+                      className={cn(
+                        'text-foreground px-5 py-4 whitespace-nowrap',
+                        guest.revoked && 'opacity-60'
+                      )}
+                    >
                       {formatPurchasedAt(guest.purchasedAt)}
                     </td>
                     <td className="px-5 py-4">
-                      {guest.checkedIn ? (
+                      {guest.revoked ? (
+                        // A revoked pass admits no one: no check-in toggle.
+                        <div className="flex flex-col items-start gap-1">
+                          <span className="bg-destructive/10 text-destructive inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap">
+                            <HugeiconsIcon
+                              icon={TicketXIcon}
+                              className="size-3.5"
+                              strokeWidth={2}
+                            />
+                            Revoked
+                          </span>
+                          {guest.checkedIn ? (
+                            <span className="text-muted-foreground text-xs whitespace-nowrap">
+                              Was checked in{' '}
+                              {formatCheckedInTime(guest.checkedInAt)}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : guest.checkedIn ? (
                         <div className="flex flex-col items-start gap-1">
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium whitespace-nowrap text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400">
                             <HugeiconsIcon

@@ -21,6 +21,8 @@ import {
   stillRunning,
 } from '../../lib/predicates'
 import { getFeeRates } from '../../lib/platform-settings'
+import { tablePricing } from '../../lib/seating/config'
+import { loadTierAvailability } from '../../lib/seating/inventory'
 import { EVENT_CATEGORIES, isEventCategory } from '../../lib/event-categories'
 
 const listInput = z.object({
@@ -56,7 +58,10 @@ const listInput = z.object({
 
 // The cheapest ticket, the tickets sold across tiers, and whether every tier is
 // gone — per event, from the left-joined tiers.
-const minPriceSql = sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)::int`
+// No ::int on the price: price_minor is bigint, and a table priced over
+// ₦21.47M would make the cast fail the whole listing.
+const minPriceSql =
+  sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)`.mapWith(Number)
 const attendeeCountSql = sql<number>`COALESCE(SUM(${ticketTiers.sold}), 0)::int`
 const soldOutSql = sql<boolean>`(COUNT(${ticketTiers.id}) > 0 AND COALESCE(SUM(${ticketTiers.sold}), 0) >= COALESCE(SUM(${ticketTiers.quantity}), 0))`
 
@@ -272,10 +277,7 @@ export const publicEventsRouter = createTRPCRouter({
   featured: publicProcedure.query(async ({ ctx }) => {
     const today = new Date().toISOString().slice(0, 10)
 
-    const minPriceExpr =
-      sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)::int`.as(
-        'minPrice'
-      )
+    const minPriceExpr = minPriceSql.as('minPrice')
 
     const rows = await ctx.db
       .select({
@@ -314,10 +316,7 @@ export const publicEventsRouter = createTRPCRouter({
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       const today = new Date().toISOString().slice(0, 10)
-      const minPriceExpr =
-        sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)::int`.as(
-          'minPrice'
-        )
+      const minPriceExpr = minPriceSql.as('minPrice')
 
       const rows = await ctx.db
         .select({
@@ -416,9 +415,40 @@ export const publicEventsRouter = createTRPCRouter({
       // re-reads the rate and that figure is what gets charged.
       const feeRates = await getFeeRates(ctx.db)
 
+      // Table tiers: what can be bought right now, read off the seat claims
+      // (never a counter). Tables blocked by the organizer or allocated to
+      // another sales channel are not on sale here.
+      const tableTiers = tiers.filter((t) => t.kind === 'table')
+      const availability = await loadTierAvailability(
+        ctx.db,
+        tableTiers.map((t) => t.id)
+      )
+      const seating = Object.fromEntries(
+        tableTiers.map((t) => {
+          const a = availability.get(t.id)
+          const pricing = tablePricing(t)
+          return [
+            t.id,
+            {
+              bookingMode: t.bookingMode,
+              seatsPerTable: t.seatsPerTable ?? 0,
+              seatPriceMinor: pricing.seatPriceMinor,
+              tablePriceMinor: pricing.tablePriceMinor,
+              availableSeats: a?.availableSeats ?? 0,
+              availableTables: (a?.availableTables ?? []).map((table) => ({
+                id: table.id,
+                label: table.label,
+                capacity: table.capacity,
+              })),
+            },
+          ]
+        })
+      )
+
       return {
         event,
         tiers,
+        seating,
         vendors,
         minPriceMinor: minPrice ?? 0,
         hasEnded: ended,

@@ -30,6 +30,11 @@ import {
 import { releaseUnpaidSubmission } from './form-payments'
 import { fulfillOrder, notifyFulfilment } from './orders'
 import { releaseAbandonedVoucherClaims, releaseVoucherClaim } from './vouchers'
+import {
+  releaseOrderHolds,
+  SYSTEM_ACTOR,
+  sweepLapsedHolds,
+} from './seating/inventory'
 
 // At most this many orders per run, newest first.
 const BATCH_SIZE = 50
@@ -65,6 +70,9 @@ export type ReconcileSummary = {
   expired: number
   // Checkouts unpaid past the voucher hold: their voucher uses given back.
   voucherClaimsReleased: number
+  // Seat holds that had lapsed, released so their seats read as free in the
+  // claims table too (they already counted as free everywhere else).
+  seatHoldsReleased: number
 }
 
 type Outcome =
@@ -239,6 +247,14 @@ async function reconcileOrder(
         .where(and(eq(orders.id, order.id), eq(orders.status, 'pending')))
         .returning({ id: orders.id, type: orders.type })
       if (row) await releaseVoucherClaim(tx, row.id)
+      // A seat order's held seats go back on sale with it.
+      if (row) {
+        await releaseOrderHolds(tx, {
+          orderId: row.id,
+          reason: 'payment_failed',
+          actor: SYSTEM_ACTOR,
+        })
+      }
       if (row?.type === 'registration_fee') {
         await releaseUnpaidSubmission(tx, { orderId: row.id }, 'payment_failed')
       }
@@ -408,6 +424,7 @@ export async function reconcilePendingOrders({
     deferred: 0,
     expired: 0,
     voucherClaimsReleased: 0,
+    seatHoldsReleased: 0,
   }
 
   for (const [index, row] of rows.entries()) {
@@ -436,6 +453,16 @@ export async function reconcilePendingOrders({
     summary.voucherClaimsReleased = await releaseAbandonedVoucherClaims(db)
   } catch (err) {
     console.error('[reconcile] could not release abandoned voucher claims', {
+      error: err,
+    })
+    summary.errors += 1
+  }
+
+  // Cheap too: one query per tier with lapsed holds, no gateway calls.
+  try {
+    summary.seatHoldsReleased = await sweepLapsedHolds(db)
+  } catch (err) {
+    console.error('[reconcile] could not release lapsed seat holds', {
       error: err,
     })
     summary.errors += 1

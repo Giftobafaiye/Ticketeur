@@ -8,19 +8,80 @@ import { toast } from 'sonner'
 
 import { Button } from '@ticketur/ui/components/button'
 
+import type { RouterOutputs } from '@ticketur/api'
 import { useTRPC } from '@/lib/trpc'
 import {
   isEventCategory,
   type EventCategory,
 } from '@ticketur/api/lib/event-categories'
+import { tablePricing } from '@ticketur/api/lib/seating/config'
 
-import { type CreateEventValues } from '@/lib/create-event-schema'
+import {
+  newTier,
+  tierPayload,
+  type CreateEventValues,
+  type TicketTierValues,
+  type TierPayload,
+} from '@/lib/create-event-schema'
 
 import { FormView } from '@/components/dashboard/create-event/form-view'
+
+type EventData = NonNullable<RouterOutputs['org']['events']['byId']>
+type LiveTier = EventData['tiers'][number]
+type PendingTier = NonNullable<
+  EventData['event']['pendingChanges']
+>['tiers'][number]
 
 // A stored category the form can show, or empty for the organizer to pick.
 function toCategory(value: string | null | undefined): EventCategory | null {
   return isEventCategory(value) ? value : null
+}
+
+// A live tier as a form row. A table tier stores the price of the cheapest
+// thing it sells as priceMinor (the table, on a table-only tier), so its seat
+// and table prices come from tablePricing(); its table count is seats ÷ seats
+// per table.
+function rowFromLiveTier(t: LiveTier): TicketTierValues {
+  const row = { id: t.id, sold: t.sold, name: t.name, quantity: t.quantity }
+  if (t.kind !== 'table') {
+    return { ...newTier('general'), ...row, price: t.priceMinor / 100 }
+  }
+  const { seatPriceMinor, tablePriceMinor } = tablePricing(t)
+  const blank = newTier('table')
+  return {
+    ...blank,
+    ...row,
+    price: (seatPriceMinor ?? 0) / 100,
+    bookingMode: t.bookingMode ?? blank.bookingMode,
+    tableCount: t.seatsPerTable ? t.quantity / t.seatsPerTable : null,
+    seatsPerTable: t.seatsPerTable,
+    prefix: t.tablePrefix ?? '',
+    tablePrice: tablePriceMinor === null ? null : tablePriceMinor / 100,
+  }
+}
+
+// A tier from a queued edit: the payload shape, prices in kobo. Edits queued
+// before table tiers existed carry no kind; those are ticket tiers.
+function rowFromPendingTier(t: PendingTier, sold: number): TicketTierValues {
+  const row = {
+    id: t.id,
+    sold,
+    name: t.name,
+    quantity: t.quantity,
+    price: t.priceMinor / 100,
+  }
+  if (t.kind !== 'table' || !t.table) return { ...newTier('general'), ...row }
+  const { table } = t
+  return {
+    ...newTier('table'),
+    ...row,
+    bookingMode: table.bookingMode,
+    tableCount: table.tableCount,
+    seatsPerTable: table.seatsPerTable,
+    prefix: table.prefix,
+    tablePrice:
+      table.tablePriceMinor === null ? null : table.tablePriceMinor / 100,
+  }
 }
 
 // Statuses an organizer can still edit. Archived/suspended events are frozen
@@ -91,13 +152,9 @@ export function EditEventContent({ id }: { id: string }) {
         location: pc.location,
         category: toCategory(pc.category ?? event.category),
         features: pc.features,
-        tiers: pc.tiers.map((t) => ({
-          id: t.id,
-          sold: t.id ? (soldById.get(t.id) ?? 0) : 0,
-          name: t.name,
-          quantity: t.quantity,
-          price: t.priceMinor / 100,
-        })),
+        tiers: pc.tiers.map((t) =>
+          rowFromPendingTier(t, t.id ? (soldById.get(t.id) ?? 0) : 0)
+        ),
         assignedVendorIds,
         externalInvites: invites,
       }
@@ -114,13 +171,7 @@ export function EditEventContent({ id }: { id: string }) {
       location: event.location,
       category: toCategory(event.category),
       features: event.features,
-      tiers: tiers.map((t) => ({
-        id: t.id,
-        sold: t.sold,
-        name: t.name,
-        quantity: t.quantity,
-        price: t.priceMinor / 100,
-      })),
+      tiers: tiers.map((t) => rowFromLiveTier(t)),
       assignedVendorIds,
       externalInvites: invites,
     }
@@ -213,12 +264,7 @@ function EditForm({
     category: EventCategory | null
     bannerUrl: string | null
     features: string[]
-    tiers: {
-      id?: string
-      name: string
-      quantity: number
-      priceMinor: number
-    }[]
+    tiers: (TierPayload & { id?: string })[]
   }) => void
 }) {
   const [values, setValues] = useState<CreateEventValues>(initialValues)
@@ -245,13 +291,9 @@ function EditForm({
       category: v.category,
       bannerUrl: banner,
       features: v.features,
-      tiers: v.tiers.map((t) => ({
-        id: t.id,
-        name: t.name,
-        quantity: t.quantity,
-        // Form prices are in major units (₦); convert to minor (kobo)
-        priceMinor: Math.round(t.price * 100),
-      })),
+      // Form prices are in major units (₦); tierPayload converts to minor
+      // (kobo) and adds a table tier's layout.
+      tiers: v.tiers.map((t) => ({ id: t.id, ...tierPayload(t) })),
     })
   }
 

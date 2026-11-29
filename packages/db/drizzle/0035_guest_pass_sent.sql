@@ -1,0 +1,1 @@
+ALTER TABLE "tickets" ADD COLUMN "pass_sent_at" timestamp;

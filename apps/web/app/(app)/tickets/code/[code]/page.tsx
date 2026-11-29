@@ -20,6 +20,7 @@ import {
   loadTicketsForOrder,
   ticketUrl,
 } from '@ticketur/api/lib/orders'
+import { seatDisplay } from '@ticketur/api/lib/seating/config'
 
 import { formatEventDate } from '@/lib/event-display'
 import { TicketStub } from '@/components/sections/tickets/ticket-stub'
@@ -65,17 +66,28 @@ export default async function TicketByCodePage({
 
   const baseUrl = getBaseUrl()
   const qrs = await Promise.all(
-    scoped.map(async (t) => ({
-      id: t.id,
-      code: t.code,
-      tierName: t.tierName ?? 'General',
-      holderName: t.recipientName || head.order.buyerName || 'Guest',
-      dataUrl: await QRCode.toDataURL(ticketUrl(baseUrl, t.code), {
-        width: 320,
-        margin: 1,
-      }),
-    }))
+    scoped.map(async (t) => {
+      // Revoked with its booking, or on an order that is no longer paid (an
+      // admin-cancelled booking): either way it admits no one, so no QR is
+      // made for it at all.
+      const revoked = t.revokedAt !== null || head.order.status !== 'paid'
+      return {
+        id: t.id,
+        code: t.code,
+        tierName: t.tierName ?? 'General',
+        holderName: t.recipientName || head.order.buyerName || 'Guest',
+        seat: t.tableLabel ? seatDisplay(t.tableLabel, t.seatNumber) : null,
+        revoked,
+        dataUrl: revoked
+          ? null
+          : await QRCode.toDataURL(ticketUrl(baseUrl, t.code), {
+              width: 320,
+              margin: 1,
+            }),
+      }
+    })
   )
+  const cancelled = qrs.every((t) => t.revoked)
 
   const eventDate = formatEventDate(head.event.eventDate, head.event.endDate)
 
@@ -125,7 +137,9 @@ export default async function TicketByCodePage({
             {qrs.length === 1 ? 'Your ticket' : `Your ${qrs.length} tickets`}
           </h2>
           <p className="text-muted-foreground text-xs md:text-sm">
-            Show the QR code at the gate
+            {cancelled
+              ? 'This booking was cancelled'
+              : 'Show the QR code at the gate'}
           </p>
         </div>
         <div className="flex flex-col gap-4 md:gap-5">
@@ -137,6 +151,8 @@ export default async function TicketByCodePage({
               code={t.code}
               qrDataUrl={t.dataUrl}
               tierName={t.tierName}
+              seat={t.seat}
+              revoked={t.revoked}
               holderName={t.holderName}
               eventTitle={head.event.title}
               eventDate={eventDate}

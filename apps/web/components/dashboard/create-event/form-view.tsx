@@ -5,6 +5,7 @@ import {
   Controller,
   useFieldArray,
   useForm,
+  useWatch,
   type SubmitHandler,
   type UseFormReturn,
 } from 'react-hook-form'
@@ -20,6 +21,7 @@ import {
   ArrowDown01Icon,
   ArrowRight01Icon,
   Calendar03Icon,
+  TableRoundIcon,
 } from '@hugeicons/core-free-icons'
 
 import { cn } from '@ticketur/ui/lib/utils'
@@ -49,16 +51,31 @@ import {
 import { useQuery } from '@tanstack/react-query'
 
 import { EVENT_CATEGORIES } from '@ticketur/api/lib/event-categories'
+import {
+  BOOKING_MODE_LABEL,
+  TABLE_BOOKING_MODES,
+  TABLE_LIMITS,
+  normalizePrefix,
+  sellsSeats,
+  sellsTables,
+} from '@ticketur/api/lib/seating/config'
 
 import { useTRPC } from '@/lib/trpc'
 import { uploadFile } from '@/lib/upload'
 import {
+  TIER_KINDS,
   VENDOR_CATEGORIES,
+  countOf,
   createEventSchema,
   externalVendorSchema,
+  isBookingMode,
+  newTier,
+  tableLayout,
   type CreateEventValues,
   type ExternalVendorValues,
   type RegisteredVendor,
+  type TicketTierValues,
+  type TierKind,
 } from '@/lib/create-event-schema'
 
 // Lazy-load the markdown editor: it pulls in tiptap + lowlight + tippy, which
@@ -265,120 +282,27 @@ export function FormView({
       <Section
         title="Ticket Tiers"
         action={
-          <button
-            type="button"
-            onClick={() => tiers.append({ name: '', quantity: 100, price: 0 })}
-            className="text-primary inline-flex items-center gap-1 text-sm font-semibold hover:underline"
-          >
-            <HugeiconsIcon
-              icon={PlusSignIcon}
-              className="size-4"
-              strokeWidth={2}
-            />
-            Add Ticket Tier
-          </button>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <AddTierButton onClick={() => tiers.append(newTier('general'))}>
+              Add Ticket Tier
+            </AddTierButton>
+            <AddTierButton onClick={() => tiers.append(newTier('table'))}>
+              Add Table Tier
+            </AddTierButton>
+          </div>
         }
       >
         <div className="flex flex-col gap-4">
-          {tiers.fields.map((f, i) => {
-            // Tickets already sold for this tier (edit mode). Sold tiers can't
-            // be removed and can't shrink below what's already been sold.
-            const sold = f.sold ?? 0
-            return (
-              <div
-                key={f.id}
-                className="border-border/60 grid grid-cols-1 items-end gap-3 rounded-xl border p-4 md:grid-cols-[1fr_1fr_1fr_auto]"
-              >
-                <Controller
-                  name={`tiers.${i}.name`}
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid || undefined}>
-                      <FieldLabel className="text-xs font-semibold">
-                        Ticket Name
-                      </FieldLabel>
-                      <Input
-                        {...field}
-                        value={field.value ?? ''}
-                        placeholder="Enter ticket name"
-                        aria-invalid={fieldState.invalid}
-                      />
-                      <FieldError errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
-                <Controller
-                  name={`tiers.${i}.quantity`}
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid || undefined}>
-                      <FieldLabel className="text-xs font-semibold">
-                        Quantity{sold > 0 ? ` (${sold} sold)` : ''}
-                      </FieldLabel>
-                      <Input
-                        type="number"
-                        min={Math.max(1, sold)}
-                        value={field.value ?? ''}
-                        onChange={(e) =>
-                          field.onChange(
-                            e.target.value === '' ? '' : Number(e.target.value)
-                          )
-                        }
-                        onBlur={field.onBlur}
-                        aria-invalid={fieldState.invalid}
-                        placeholder="100"
-                      />
-                      <FieldError errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
-                <Controller
-                  name={`tiers.${i}.price`}
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid || undefined}>
-                      <FieldLabel className="text-xs font-semibold">
-                        Price (₦)
-                      </FieldLabel>
-                      <Input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={field.value ?? ''}
-                        onChange={(e) =>
-                          field.onChange(
-                            e.target.value === '' ? '' : Number(e.target.value)
-                          )
-                        }
-                        onBlur={field.onBlur}
-                        aria-invalid={fieldState.invalid}
-                        placeholder="0"
-                      />
-                      <FieldError errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
-                <button
-                  type="button"
-                  onClick={() => tiers.remove(i)}
-                  aria-label="Remove tier"
-                  disabled={tiers.fields.length <= 1 || sold > 0}
-                  title={
-                    sold > 0
-                      ? 'This tier has sold tickets and cannot be removed'
-                      : undefined
-                  }
-                  className="text-destructive hover:bg-destructive/10 inline-flex size-10 items-center justify-center self-end rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-30"
-                >
-                  <HugeiconsIcon
-                    icon={Delete02Icon}
-                    className="size-4"
-                    strokeWidth={1.8}
-                  />
-                </button>
-              </div>
-            )
-          })}
+          {tiers.fields.map((f, i) => (
+            <TierRow
+              key={f.id}
+              uid={f.id}
+              form={form}
+              index={i}
+              onlyTier={tiers.fields.length <= 1}
+              onRemove={() => tiers.remove(i)}
+            />
+          ))}
         </div>
       </Section>
 
@@ -421,7 +345,7 @@ function Section({
 }) {
   return (
     <section className="border-border/60 bg-background flex shrink-0 flex-col gap-4 rounded-2xl border p-5 md:p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <h2 className="font-heading text-foreground text-base font-bold tracking-tight md:text-lg">
           {title}
         </h2>
@@ -429,6 +353,520 @@ function Section({
       </div>
       <FieldGroup className="gap-4">{children}</FieldGroup>
     </section>
+  )
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type EventForm = UseFormReturn<CreateEventValues, any, any>
+
+function AddTierButton({
+  onClick,
+  children,
+}: {
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-primary inline-flex items-center gap-1 text-sm font-semibold hover:underline"
+    >
+      <HugeiconsIcon icon={PlusSignIcon} className="size-4" strokeWidth={2} />
+      {children}
+    </button>
+  )
+}
+
+const TIER_KIND_LABEL: Record<TierKind, string> = {
+  general: 'Tickets',
+  table: 'Tables',
+}
+
+// A cleared number input holds '' in the ticket fields (as it always has) and
+// null in the table fields, whose validation answers null with a sentence.
+function numberOrEmpty(raw: string) {
+  return raw === '' ? '' : Number(raw)
+}
+
+function numberOrNull(raw: string) {
+  return raw === '' ? null : Number(raw)
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+// One tier: Tickets (counted tickets, as tiers have always been) or Tables
+// (seats at numbered tables). A saved tier keeps its type; the server refuses
+// a switch.
+function TierRow({
+  uid,
+  form,
+  index,
+  onlyTier,
+  onRemove,
+}: {
+  uid: string
+  form: EventForm
+  index: number
+  onlyTier: boolean
+  onRemove: () => void
+}) {
+  const tier = useWatch({ control: form.control, name: `tiers.${index}` })
+  // Tickets sold, or a table tier's seats booked (edit mode). A sold tier
+  // can't be removed and can't shrink below what's already been sold.
+  const sold = tier.sold ?? 0
+  const saved = Boolean(tier.id)
+  const isTable = tier.kind === 'table'
+
+  function setKind(next: TierKind) {
+    if (saved || next === tier.kind) return
+    form.setValue(`tiers.${index}.kind`, next, { shouldDirty: true })
+    // A field the switch hides must still hold a number, or the form would
+    // refuse to submit over an error nobody can see.
+    if (next === 'table') {
+      if (!isNumber(tier.quantity)) form.setValue(`tiers.${index}.quantity`, 1)
+      if (!sellsSeats(tier.bookingMode) && !isNumber(tier.price)) {
+        form.setValue(`tiers.${index}.price`, 0)
+      }
+    }
+  }
+
+  return (
+    <div className="border-border/60 flex flex-col gap-3 rounded-xl border p-4">
+      <div className="flex items-center justify-between gap-3">
+        <TierKindToggle value={tier.kind} onChange={setKind} locked={saved} />
+        <button
+          type="button"
+          onClick={onRemove}
+          aria-label="Remove tier"
+          disabled={onlyTier || sold > 0}
+          title={
+            sold > 0
+              ? isTable
+                ? 'This tier has booked seats and cannot be removed'
+                : 'This tier has sold tickets and cannot be removed'
+              : undefined
+          }
+          className="text-destructive hover:bg-destructive/10 -my-1 inline-flex size-10 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-30"
+        >
+          <HugeiconsIcon
+            icon={Delete02Icon}
+            className="size-4"
+            strokeWidth={1.8}
+          />
+        </button>
+      </div>
+      {isTable ? (
+        <TableTierFields uid={uid} form={form} index={index} tier={tier} />
+      ) : (
+        <TicketTierFields form={form} index={index} sold={sold} />
+      )}
+    </div>
+  )
+}
+
+function TierKindToggle({
+  value,
+  onChange,
+  locked,
+}: {
+  value: TierKind
+  onChange: (next: TierKind) => void
+  locked: boolean
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Tier type"
+      title={
+        locked
+          ? 'A saved tier can’t switch between tickets and tables. Add a new tier instead.'
+          : undefined
+      }
+      className="bg-muted/60 inline-flex items-center rounded-full p-0.5 text-xs font-medium"
+    >
+      {TIER_KINDS.map((kind) => {
+        const selected = kind === value
+        return (
+          <button
+            key={kind}
+            type="button"
+            aria-pressed={selected}
+            disabled={locked && !selected}
+            onClick={() => onChange(kind)}
+            className={cn(
+              'rounded-full px-3 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+              selected
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground'
+            )}
+          >
+            {TIER_KIND_LABEL[kind]}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+// A ticket tier's fields, as they have always been.
+function TicketTierFields({
+  form,
+  index,
+  sold,
+}: {
+  form: EventForm
+  index: number
+  sold: number
+}) {
+  return (
+    <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-3">
+      <Controller
+        name={`tiers.${index}.name`}
+        control={form.control}
+        render={({ field, fieldState }) => (
+          <Field data-invalid={fieldState.invalid || undefined}>
+            <FieldLabel className="text-xs font-semibold">Ticket Name</FieldLabel>
+            <Input
+              {...field}
+              value={field.value ?? ''}
+              placeholder="Enter ticket name"
+              aria-invalid={fieldState.invalid}
+            />
+            <FieldError errors={[fieldState.error]} />
+          </Field>
+        )}
+      />
+      <Controller
+        name={`tiers.${index}.quantity`}
+        control={form.control}
+        render={({ field, fieldState }) => (
+          <Field data-invalid={fieldState.invalid || undefined}>
+            <FieldLabel className="text-xs font-semibold">
+              Quantity{sold > 0 ? ` (${sold} sold)` : ''}
+            </FieldLabel>
+            <Input
+              type="number"
+              min={Math.max(1, sold)}
+              value={field.value ?? ''}
+              onChange={(e) => field.onChange(numberOrEmpty(e.target.value))}
+              onBlur={field.onBlur}
+              aria-invalid={fieldState.invalid}
+              placeholder="100"
+            />
+            <FieldError errors={[fieldState.error]} />
+          </Field>
+        )}
+      />
+      <Controller
+        name={`tiers.${index}.price`}
+        control={form.control}
+        render={({ field, fieldState }) => (
+          <Field data-invalid={fieldState.invalid || undefined}>
+            <FieldLabel className="text-xs font-semibold">Price (₦)</FieldLabel>
+            <Input
+              type="number"
+              min={0}
+              step={100}
+              value={field.value ?? ''}
+              onChange={(e) => field.onChange(numberOrEmpty(e.target.value))}
+              onBlur={field.onBlur}
+              aria-invalid={fieldState.invalid}
+              placeholder="0"
+            />
+            <FieldError errors={[fieldState.error]} />
+          </Field>
+        )}
+      />
+    </div>
+  )
+}
+
+// A table tier: how many tables of how many seats, their numbering, how guests
+// can buy, and the prices that apply to that.
+function TableTierFields({
+  uid,
+  form,
+  index,
+  tier,
+}: {
+  uid: string
+  form: EventForm
+  index: number
+  tier: TicketTierValues
+}) {
+  const sold = tier.sold ?? 0
+  // Booked seats pin a saved tier's seats per table and table numbers (the
+  // server refuses to change them); tables can still be added.
+  const pinned = Boolean(tier.id) && sold > 0
+  const pinnedTitle = pinned
+    ? 'Seats are booked, so this can’t change.'
+    : undefined
+  const minTables =
+    pinned && tier.seatsPerTable
+      ? Math.max(1, Math.ceil(sold / tier.seatsPerTable))
+      : 1
+  const mode = tier.bookingMode
+  const layout = tableLayout(tier)
+  const id = (field: string) => `tier-${uid}-${field}`
+
+  return (
+    <>
+      <div className="grid grid-cols-1 items-end gap-3 md:grid-cols-2">
+        <Controller
+          name={`tiers.${index}.name`}
+          control={form.control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid || undefined}>
+              <FieldLabel
+                htmlFor={id('name')}
+                className="text-xs font-semibold"
+              >
+                Tier Name
+              </FieldLabel>
+              <Input
+                {...field}
+                id={id('name')}
+                value={field.value ?? ''}
+                placeholder="e.g. Gold"
+                aria-invalid={fieldState.invalid}
+              />
+              <FieldError errors={[fieldState.error]} />
+            </Field>
+          )}
+        />
+        <Controller
+          name={`tiers.${index}.bookingMode`}
+          control={form.control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid || undefined}>
+              <FieldLabel
+                htmlFor={id('mode')}
+                className="text-xs font-semibold"
+              >
+                How can guests buy?
+              </FieldLabel>
+              <Select
+                value={field.value}
+                onValueChange={(v) => {
+                  if (!isBookingMode(v)) return
+                  field.onChange(v)
+                  // Whole tables only hides the seat price; it must still
+                  // hold a number (see setKind).
+                  if (!sellsSeats(v) && !isNumber(tier.price)) {
+                    form.setValue(`tiers.${index}.price`, 0)
+                  }
+                }}
+              >
+                <SelectTrigger
+                  id={id('mode')}
+                  className="h-13! w-full rounded-[8px] px-4 text-base md:text-sm"
+                  aria-invalid={fieldState.invalid}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TABLE_BOOKING_MODES.map((m) => (
+                    <SelectItem key={m} value={m}>
+                      {BOOKING_MODE_LABEL[m]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <FieldError errors={[fieldState.error]} />
+            </Field>
+          )}
+        />
+      </div>
+
+      <div className="grid grid-cols-2 items-end gap-3 md:grid-cols-3">
+        <Controller
+          name={`tiers.${index}.tableCount`}
+          control={form.control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid || undefined}>
+              <FieldLabel
+                htmlFor={id('tables')}
+                className="text-xs font-semibold"
+              >
+                Number of Tables
+                {sold > 0 ? ` (${countOf(sold, 'seat')} booked)` : ''}
+              </FieldLabel>
+              <Input
+                ref={field.ref}
+                name={field.name}
+                id={id('tables')}
+                type="number"
+                inputMode="numeric"
+                min={minTables}
+                max={TABLE_LIMITS.maxTables}
+                step={1}
+                value={field.value ?? ''}
+                onChange={(e) => field.onChange(numberOrNull(e.target.value))}
+                onBlur={field.onBlur}
+                aria-invalid={fieldState.invalid}
+                placeholder="10"
+              />
+              <FieldError errors={[fieldState.error]} />
+            </Field>
+          )}
+        />
+        <Controller
+          name={`tiers.${index}.seatsPerTable`}
+          control={form.control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid || undefined}>
+              <FieldLabel
+                htmlFor={id('seats')}
+                className="text-xs font-semibold"
+              >
+                Seats per Table
+              </FieldLabel>
+              <Input
+                ref={field.ref}
+                name={field.name}
+                id={id('seats')}
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={TABLE_LIMITS.maxSeatsPerTable}
+                step={1}
+                value={field.value ?? ''}
+                onChange={(e) => field.onChange(numberOrNull(e.target.value))}
+                onBlur={field.onBlur}
+                disabled={pinned}
+                title={pinnedTitle}
+                aria-invalid={fieldState.invalid}
+                placeholder="10"
+              />
+              <FieldError errors={[fieldState.error]} />
+            </Field>
+          )}
+        />
+        <Controller
+          name={`tiers.${index}.prefix`}
+          control={form.control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid || undefined}>
+              <FieldLabel
+                htmlFor={id('prefix')}
+                className="text-xs font-semibold"
+              >
+                Table Prefix
+              </FieldLabel>
+              <Input
+                ref={field.ref}
+                name={field.name}
+                id={id('prefix')}
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                value={field.value ?? ''}
+                // What's kept is what the tables will be numbered with:
+                // upper-case letters and digits, at most six.
+                onChange={(e) => field.onChange(normalizePrefix(e.target.value))}
+                onBlur={field.onBlur}
+                disabled={pinned}
+                title={pinnedTitle}
+                aria-invalid={fieldState.invalid}
+                placeholder="G"
+              />
+              <FieldError errors={[fieldState.error]} />
+            </Field>
+          )}
+        />
+      </div>
+
+      <div className="grid grid-cols-2 items-end gap-3 md:grid-cols-3">
+        {sellsSeats(mode) ? (
+          <Controller
+            name={`tiers.${index}.price`}
+            control={form.control}
+            render={({ field, fieldState }) => (
+              <Field data-invalid={fieldState.invalid || undefined}>
+                <FieldLabel
+                  htmlFor={id('seat-price')}
+                  className="text-xs font-semibold"
+                >
+                  Seat Price (₦)
+                </FieldLabel>
+                <Input
+                  ref={field.ref}
+                  name={field.name}
+                  id={id('seat-price')}
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={field.value ?? ''}
+                  onChange={(e) =>
+                    field.onChange(numberOrEmpty(e.target.value))
+                  }
+                  onBlur={field.onBlur}
+                  aria-invalid={fieldState.invalid}
+                  placeholder="0"
+                />
+                <FieldError errors={[fieldState.error]} />
+              </Field>
+            )}
+          />
+        ) : null}
+        {sellsTables(mode) ? (
+          <Controller
+            name={`tiers.${index}.tablePrice`}
+            control={form.control}
+            render={({ field, fieldState }) => (
+              <Field data-invalid={fieldState.invalid || undefined}>
+                <FieldLabel
+                  htmlFor={id('table-price')}
+                  className="text-xs font-semibold"
+                >
+                  Table Price (₦)
+                </FieldLabel>
+                <Input
+                  ref={field.ref}
+                  name={field.name}
+                  id={id('table-price')}
+                  type="number"
+                  min={0}
+                  step={100}
+                  value={field.value ?? ''}
+                  onChange={(e) =>
+                    field.onChange(numberOrNull(e.target.value))
+                  }
+                  onBlur={field.onBlur}
+                  aria-invalid={fieldState.invalid}
+                  placeholder="0"
+                />
+                <FieldError errors={[fieldState.error]} />
+              </Field>
+            )}
+          />
+        ) : null}
+      </div>
+
+      {layout ? (
+        <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
+          <HugeiconsIcon
+            icon={TableRoundIcon}
+            className="mt-px size-3.5 shrink-0"
+            strokeWidth={1.8}
+          />
+          <span>
+            {[`${layout.sizes} = ${layout.guests}`, layout.range]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+        </p>
+      ) : null}
+      {pinned ? (
+        <p className="text-muted-foreground text-xs">
+          Seats are booked, so seats per table and the prefix are fixed. You
+          can add tables, but not remove ones with bookings.
+        </p>
+      ) : null}
+    </>
   )
 }
 

@@ -59,7 +59,9 @@ export function computeDiscountMinor(
  * would surprise the buyer and the organizer alike.
  */
 export async function validateVoucher(
-  db: Database,
+  // Reads only, so a transaction works too (seat checkout validates under
+  // its tier lock, on the connection it already holds).
+  db: Database | DbTransaction,
   args: { eventId: string; code: string; subtotalMinor: number; now?: Date }
 ): Promise<VoucherValidation> {
   const code = args.code.trim()

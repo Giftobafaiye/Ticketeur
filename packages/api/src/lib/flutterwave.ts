@@ -36,6 +36,12 @@ export type CreatePaymentInput = {
   customer: FlutterwaveCustomer
   meta?: Record<string, string | number>
   customizations?: FlutterwaveCustomization
+  // How long the hosted payment page stays usable, in minutes (Flutterwave
+  // caps it at 1440). Seat checkouts set it to the seat hold so the page
+  // lapses with the hold. Best effort: a payment that still lands after the
+  // hold (a bank transfer can) goes through the late-payment path in
+  // bookOrderSeats.
+  sessionDurationMinutes?: number
 }
 
 export type CreatePaymentResult = {
@@ -69,6 +75,16 @@ export async function createPayment(
     meta: input.meta ?? {},
     customizations: input.customizations,
     payment_options: 'card,banktransfer,ussd,account',
+    ...(input.sessionDurationMinutes
+      ? {
+          configurations: {
+            session_duration: Math.min(
+              1440,
+              Math.max(1, Math.round(input.sessionDurationMinutes))
+            ),
+          },
+        }
+      : {}),
   }
 
   const res = await fetch(`${BASE_URL}/payments`, {

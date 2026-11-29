@@ -13,6 +13,7 @@ import {
   formatEventDateRange,
   toDate,
 } from '@/lib/date'
+import { CancelBooking } from '@/components/dashboard/transactions/cancel-booking'
 
 type Tx = RouterOutputs['admin']['transactions']['byId']
 
@@ -38,13 +39,26 @@ function getInitials(name: string) {
   )
 }
 
+// "Gold × 2" for tickets; a table tier's line says what it counted.
+function unitLabel(unit: string, qty: number): string {
+  if (unit === 'table') return `${qty} table${qty === 1 ? '' : 's'}`
+  if (unit === 'seat') return `${qty} seat${qty === 1 ? '' : 's'}`
+  return String(qty)
+}
+
 export function TransactionDetail({ tx }: { tx: Tx }) {
+  const tables = [...new Set(tx.seats.map((s) => s.tableLabel))]
   return (
     <div className="flex flex-col gap-6">
       <section className="border-border/60 bg-background flex flex-col gap-5 rounded-2xl border p-5 md:p-6">
         <div className="flex flex-col gap-1">
-          <h2 className="font-heading text-foreground text-2xl font-bold tracking-tight md:text-3xl">
+          <h2 className="font-heading text-foreground flex flex-wrap items-center gap-3 text-2xl font-bold tracking-tight md:text-3xl">
             {tx.reference}
+            {tx.status !== 'paid' ? (
+              <span className="bg-destructive/10 text-destructive rounded-md px-2 py-0.5 text-xs font-semibold tracking-wide uppercase">
+                {tx.status}
+              </span>
+            ) : null}
           </h2>
           <p className="text-muted-foreground text-sm">
             {formatPaidAt(tx.date)}
@@ -125,7 +139,8 @@ export function TransactionDetail({ tx }: { tx: Tx }) {
                     {item.tier}
                   </span>
                   <span className="text-muted-foreground text-xs">
-                    {formatNaira(item.unitAmount)} × {item.qty}
+                    {formatNaira(item.unitAmount)} ×{' '}
+                    {unitLabel(item.unit, item.qty)}
                   </span>
                 </div>
                 <span className="text-foreground text-sm font-semibold">
@@ -133,6 +148,24 @@ export function TransactionDetail({ tx }: { tx: Tx }) {
                 </span>
               </div>
             ))}
+            {tx.seats.length > 0 ? (
+              <div className="flex flex-col gap-2 px-4 py-3">
+                <span className="text-muted-foreground text-xs">
+                  {tables.length === 1 ? 'Table' : 'Tables'} {tables.join(', ')}{' '}
+                  · {tx.seats.length} seat{tx.seats.length === 1 ? '' : 's'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {tx.seats.map((s) => (
+                    <span
+                      key={s.label}
+                      className="bg-muted text-foreground rounded px-2 py-0.5 text-xs tabular-nums"
+                    >
+                      {s.label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <div className="flex items-center justify-between gap-4 px-4 py-3">
               <span className="text-muted-foreground text-sm">Subtotal</span>
               <span className="text-foreground text-sm font-semibold">
@@ -142,6 +175,15 @@ export function TransactionDetail({ tx }: { tx: Tx }) {
           </div>
         </div>
       </section>
+
+      {tx.canCancelSeats ? (
+        <CancelBooking
+          orderId={tx.id}
+          amountLabel={formatNaira(tx.amount)}
+          seatCount={tx.seats.length}
+          free={tx.amount === 0}
+        />
+      ) : null}
     </div>
   )
 }

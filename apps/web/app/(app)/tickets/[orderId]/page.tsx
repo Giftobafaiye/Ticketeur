@@ -8,6 +8,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowLeft01Icon,
   Calendar03Icon,
+  CancelCircleIcon,
   CheckmarkCircle02Icon,
   Clock01Icon,
   Download01Icon,
@@ -26,8 +27,10 @@ import {
   loadTicketsForOrder,
   ticketUrl,
 } from '@ticketur/api/lib/orders'
+import { seatDisplay } from '@ticketur/api/lib/seating/config'
 import { formatEventDate, formatNaira } from '@/lib/event-display'
 import { TicketStub } from '@/components/sections/tickets/ticket-stub'
+import { GuestPassForm } from '@/components/sections/tickets/guest-pass-form'
 
 export const dynamic = 'force-dynamic'
 
@@ -55,7 +58,17 @@ export default async function OrderTicketsPage({
   const head = await loadOrderById(orderId)
   if (!head) notFound()
 
-  if (head.order.status !== 'paid') {
+  const [ticketRows, items] = await Promise.all([
+    loadTicketsForOrder(orderId),
+    loadOrderItems(orderId),
+  ])
+  // Passes are only ever minted on a paid order. One that is no longer paid
+  // (a table booking an admin cancelled) still shows its passes, every one
+  // marked revoked, so the buyer can see what was withdrawn; an unpaid order
+  // with no passes is still waiting for its payment.
+  const paid = head.order.status === 'paid'
+
+  if (!paid && ticketRows.length === 0) {
     return (
       <section className="mx-auto flex w-full max-w-180 flex-col items-center gap-6 px-6 py-20 text-center md:py-28">
         <p className="text-primary text-sm font-bold tracking-[0.2em] uppercase">
@@ -75,22 +88,35 @@ export default async function OrderTicketsPage({
     )
   }
 
-  const [ticketRows, items] = await Promise.all([
-    loadTicketsForOrder(orderId),
-    loadOrderItems(orderId),
-  ])
   const baseUrl = getBaseUrl()
   const qrs = await Promise.all(
-    ticketRows.map(async (t) => ({
-      id: t.id,
-      code: t.code,
-      tierName: t.tierName ?? 'General',
-      dataUrl: await QRCode.toDataURL(ticketUrl(baseUrl, t.code), {
-        width: 320,
-        margin: 1,
-      }),
-    }))
+    ticketRows.map(async (t) => {
+      // Revoked with its booking, or on an order that is no longer paid:
+      // either way it admits no one, so no QR is made for it at all.
+      const revoked = t.revokedAt !== null || !paid
+      return {
+        id: t.id,
+        code: t.code,
+        tierName: t.tierName ?? 'General',
+        seat: t.tableLabel ? seatDisplay(t.tableLabel, t.seatNumber) : null,
+        revoked,
+        seated: t.seatId !== null,
+        checkedIn: t.checkedIn,
+        recipientName: t.recipientName,
+        recipientEmail: t.recipientEmail,
+        passSentAt: t.passSentAt,
+        dataUrl: revoked
+          ? null
+          : await QRCode.toDataURL(ticketUrl(baseUrl, t.code), {
+              width: 320,
+              margin: 1,
+            }),
+      }
+    })
   )
+  // Every pass on the order was revoked: the booking was cancelled, so
+  // nothing on the page may read as a confirmed, usable ticket.
+  const cancelled = qrs.length > 0 && qrs.every((t) => t.revoked)
 
   const standing = eventStanding(head.event.eventDate)
   const standingMeta = {
@@ -129,7 +155,9 @@ export default async function OrderTicketsPage({
           />
           Event details
         </Link>
-        {head.order.ticketsPdfUrl ? (
+        {/* The PDF was drawn while the passes were valid, so it is not
+            offered once every one of them has been revoked. */}
+        {head.order.ticketsPdfUrl && !cancelled ? (
           <Button asChild variant="outline" size="default">
             <a
               href={head.order.ticketsPdfUrl}
@@ -173,15 +201,16 @@ export default async function OrderTicketsPage({
               className={cn(
                 'inline-flex w-fit items-center gap-1.5 rounded-full bg-white/95 px-3 py-1 text-[11px] font-bold tracking-wider text-emerald-700 uppercase shadow-sm',
                 standing === 'past' && 'text-zinc-700',
-                standing === 'today' && 'text-amber-700'
+                standing === 'today' && 'text-amber-700',
+                cancelled && 'text-red-700'
               )}
             >
               <HugeiconsIcon
-                icon={CheckmarkCircle02Icon}
+                icon={cancelled ? CancelCircleIcon : CheckmarkCircle02Icon}
                 className="size-3.5"
                 strokeWidth={2.2}
               />
-              {standingMeta.label}
+              {cancelled ? 'Booking cancelled' : standingMeta.label}
             </span>
             <h1 className="font-heading text-2xl font-bold tracking-tight text-white md:text-3xl">
               {head.event.title}
@@ -215,27 +244,45 @@ export default async function OrderTicketsPage({
             {qrs.length === 1 ? 'Your ticket' : `Your ${qrs.length} tickets`}
           </h2>
           <p className="text-muted-foreground text-xs md:text-sm">
-            Show the QR code at the gate
+            {cancelled
+              ? 'This booking was cancelled'
+              : 'Show the QR code at the gate'}
           </p>
         </div>
 
         <div className="flex flex-col gap-4 md:gap-5">
           {qrs.map((t, idx) => (
-            <TicketStub
-              key={t.id}
-              index={idx}
-              total={qrs.length}
-              code={t.code}
-              qrDataUrl={t.dataUrl}
-              tierName={t.tierName}
-              holderName={head.order.buyerName || 'Guest'}
-              eventTitle={head.event.title}
-              eventDate={formatEventDate(
-                head.event.eventDate,
-                head.event.endDate
-              )}
-              eventTime={head.event.eventTime}
-            />
+            <div key={t.id} className="flex flex-col gap-2">
+              <TicketStub
+                index={idx}
+                total={qrs.length}
+                code={t.code}
+                qrDataUrl={t.dataUrl}
+                tierName={t.tierName}
+                seat={t.seat}
+                revoked={t.revoked}
+                // A guest the buyer has named, else the buyer.
+                holderName={t.recipientName || head.order.buyerName || 'Guest'}
+                eventTitle={head.event.title}
+                eventDate={formatEventDate(
+                  head.event.eventDate,
+                  head.event.endDate
+                )}
+                eventTime={head.event.eventTime}
+              />
+              {/* Table and seat bookings: the buyer names each pass's guest
+                  and sends them their own pass. */}
+              {t.seated && !t.revoked && !t.checkedIn ? (
+                <GuestPassForm
+                  orderId={head.order.id}
+                  ticketId={t.id}
+                  initialName={t.recipientName ?? ''}
+                  initialEmail={t.recipientEmail ?? ''}
+                  sentAt={t.passSentAt ? t.passSentAt.toISOString() : null}
+                  buyerEmail={head.order.buyerEmail}
+                />
+              ) : null}
+            </div>
           ))}
         </div>
       </section>
@@ -281,7 +328,13 @@ export default async function OrderTicketsPage({
           {items.map((item) => (
             <Row
               key={item.id}
-              label={`${item.tierName} × ${item.quantity}`}
+              label={
+                item.unit === 'table'
+                  ? `${item.tierName} · ${item.quantity} table${item.quantity === 1 ? '' : 's'}`
+                  : item.unit === 'seat'
+                    ? `${item.tierName} · ${item.quantity} seat${item.quantity === 1 ? '' : 's'}`
+                    : `${item.tierName} × ${item.quantity}`
+              }
               value={
                 item.unitPriceMinor === 0
                   ? 'Free'
@@ -317,25 +370,27 @@ export default async function OrderTicketsPage({
         </div>
       </section>
 
-      {/* Day-of-event reminders */}
-      <aside className="border-primary/20 bg-primary/5 dark:bg-primary/10 flex flex-col gap-2 rounded-2xl border px-5 py-4 text-sm md:flex-row md:items-start md:gap-3 md:px-6">
-        <span className="bg-primary text-primary-foreground inline-flex size-8 shrink-0 items-center justify-center rounded-full">
-          <HugeiconsIcon
-            icon={Ticket01Icon}
-            className="size-4"
-            strokeWidth={2}
-          />
-        </span>
-        <div className="flex flex-col gap-1">
-          <p className="text-foreground font-semibold">
-            On the day of the event
-          </p>
-          <p className="text-muted-foreground leading-6">
-            Bring a valid ID and have this page (or the PDF) ready to scan at
-            the gate. Each QR code is single-entry — keep them for yourself.
-          </p>
-        </div>
-      </aside>
+      {/* Day-of-event reminders — nothing to bring when no pass is valid */}
+      {cancelled ? null : (
+        <aside className="border-primary/20 bg-primary/5 dark:bg-primary/10 flex flex-col gap-2 rounded-2xl border px-5 py-4 text-sm md:flex-row md:items-start md:gap-3 md:px-6">
+          <span className="bg-primary text-primary-foreground inline-flex size-8 shrink-0 items-center justify-center rounded-full">
+            <HugeiconsIcon
+              icon={Ticket01Icon}
+              className="size-4"
+              strokeWidth={2}
+            />
+          </span>
+          <div className="flex flex-col gap-1">
+            <p className="text-foreground font-semibold">
+              On the day of the event
+            </p>
+            <p className="text-muted-foreground leading-6">
+              Bring a valid ID and have this page (or the PDF) ready to scan at
+              the gate. Each QR code is single-entry — keep them for yourself.
+            </p>
+          </div>
+        </aside>
+      )}
     </section>
   )
 }

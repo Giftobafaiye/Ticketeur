@@ -2,7 +2,7 @@ import {
   pgTable,
   text,
   timestamp,
-  integer,
+  bigint,
   index,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
@@ -64,6 +64,13 @@ export type PaymentDiscrepancyKind =
   // ("unless the order is delivered by hand instead") would be looking for a
   // delivery that cannot happen.
   | 'votes_unusable'
+  // An admin cancelled a paid seat booking (a table or seats): its passes
+  // were revoked and its seats went back on sale, so the whole charge is
+  // owed back. Written by admin.transactions.cancelSeatBooking, never by
+  // fulfilment. The order is 'cancelled', so it has already left the
+  // organizer's earnings; this is not an OWED_BACK kind (that would take it
+  // off twice).
+  | 'booking_cancelled'
 
 // Resolution is an explicit human action. Nothing in this codebase moves a row
 // to 'resolved' on its own — refunds happen by hand in Flutterwave and an
@@ -103,18 +110,18 @@ export const paymentDiscrepancies = pgTable(
 
     // All money in minor units (kobo for NGN).
     // What the order asked Flutterwave to charge, always NGN.
-    expectedMinor: integer('expected_minor').notNull(),
+    expectedMinor: bigint('expected_minor', { mode: 'number' }).notNull(),
     // What the charge actually took, in `paidCurrency`'s minor units. NULL
     // only when Flutterwave's amount could not be read as a number
     // ('invalid_amount') — the admin then reads it off the dashboard.
-    paidMinor: integer('paid_minor'),
+    paidMinor: bigint('paid_minor', { mode: 'number' }),
     // The charge's currency as Flutterwave reported it. Normally 'NGN'; a
     // 'currency_mismatch' rejection is exactly the case where it is not.
     paidCurrency: text('paid_currency').notNull().default('NGN'),
     // What is owed back, in `paidCurrency`'s minor units: the excess for an
     // overpayment, the whole charge for every other kind. NULL when the
     // amount could not be read.
-    owedMinor: integer('owed_minor'),
+    owedMinor: bigint('owed_minor', { mode: 'number' }),
 
     // Machine-readable cause, e.g. a ChargeRejection reason ('underpaid',
     // 'currency_mismatch', 'invalid_amount') or why delivery failed.

@@ -27,6 +27,12 @@ import {
   type OrderWithDetails,
 } from '@ticketur/api/lib/orders'
 import { loadVotesForOrder, type VotesForOrder } from '@ticketur/api/lib/votes'
+import {
+  loadOrderSeats,
+  type BookedSeat,
+} from '@ticketur/api/lib/seating/inventory'
+
+import { SeatHoldScreen } from '@/components/sections/checkout/seat-hold'
 
 import { formatEventDate, formatNaira } from '@/lib/event-display'
 
@@ -81,6 +87,38 @@ export default async function CheckoutReturnPage({
             state={head.order.status === 'paid' ? 'paid' : status}
             head={head}
             registration={await loadRegistrationForOrder(head.order)}
+          />
+        )
+      }
+    }
+    // A seat checkout left unpaid: its seats are still held for a while.
+    // Show them with the time left, a way back to the same payment page,
+    // and a way to give them up now.
+    if (
+      order?.type === 'ticket' &&
+      order.status === 'pending' &&
+      order.holdExpiresAt &&
+      order.holdExpiresAt.getTime() > Date.now()
+    ) {
+      const [held, head] = await Promise.all([
+        loadOrderSeats(db, order.id, ['hold']),
+        loadOrderById(order.id),
+      ])
+      if (held.length > 0 && head) {
+        return (
+          <SeatHoldScreen
+            txRef={txRef}
+            eventTitle={head.event.title}
+            eventSlug={head.event.slug}
+            holdExpiresAt={order.holdExpiresAt.toISOString()}
+            paymentUrl={order.checkoutUrl}
+            seats={held.map((s) => ({
+              label: s.seatLabel,
+              tableLabel: s.tableLabel,
+              seatNumber: s.seatNumber,
+            }))}
+            wholeTables={held.every((s) => s.unit === 'table')}
+            reason={status === 'cancelled' ? 'cancelled' : 'failed'}
           />
         )
       }
@@ -185,8 +223,22 @@ export default async function CheckoutReturnPage({
   if (head.order.status !== 'paid')
     return <ProcessingScreen orderId={order.id} />
 
-  const items = await loadOrderItems(order.id)
-  return <SuccessScreen head={head} items={items} />
+  const [items, seats] = await Promise.all([
+    loadOrderItems(order.id),
+    loadOrderSeats(db, order.id),
+  ])
+  return <SuccessScreen head={head} items={items} seats={seats} />
+}
+
+// "Gold × 2" for tickets; a table tier's line names its unit.
+function itemLabel(item: OrderItemRow): string {
+  if (item.unit === 'table') {
+    return `${item.tierName} · ${item.quantity} table${item.quantity === 1 ? '' : 's'}`
+  }
+  if (item.unit === 'seat') {
+    return `${item.tierName} · ${item.quantity} seat${item.quantity === 1 ? '' : 's'}`
+  }
+  return `${item.tierName} × ${item.quantity}`
 }
 
 function orderRef(id: string) {
@@ -196,10 +248,13 @@ function orderRef(id: string) {
 function SuccessScreen({
   head,
   items,
+  seats,
 }: {
   head: OrderWithDetails
   items: OrderItemRow[]
+  seats: BookedSeat[]
 }) {
+  const tables = [...new Set(seats.map((s) => s.tableLabel))]
   const { order, event } = head
   const paidWhen = new Date(order.paidAt ?? order.createdAt).toLocaleDateString(
     'en-US',
@@ -279,7 +334,7 @@ function SuccessScreen({
           {items.map((item) => (
             <Row
               key={item.id}
-              label={`${item.tierName} × ${item.quantity}`}
+              label={itemLabel(item)}
               value={
                 item.unitPriceMinor === 0
                   ? 'Free'
@@ -287,6 +342,12 @@ function SuccessScreen({
               }
             />
           ))}
+          {seats.length > 0 ? (
+            <Row
+              label={tables.length === 1 ? 'Table' : 'Tables'}
+              value={tables.join(', ')}
+            />
+          ) : null}
           <div className="border-border/60 mt-1 flex flex-col gap-2 border-t pt-3">
             <Row label="Subtotal" value={formatNaira(order.subtotalMinor)} />
             {order.discountMinor > 0 ? (

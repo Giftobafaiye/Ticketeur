@@ -9,6 +9,7 @@ import { orgVouchersRouter } from './org/vouchers'
 import { orgFormsRouter } from './org/forms'
 import { orgContestsRouter } from './org/contests'
 import { orgPayoutsRouter } from './org/payouts'
+import { orgSeatingRouter } from './org/seating'
 import { vendorRouter } from './vendor/_index'
 import { publicRouter } from './public/_index'
 import { accountRouter } from './account/_index'
@@ -24,6 +25,7 @@ export const appRouter = createTRPCRouter({
     forms: orgFormsRouter,
     contests: orgContestsRouter,
     payouts: orgPayoutsRouter,
+    seating: orgSeatingRouter,
   }),
   vendor: vendorRouter,
   public: publicRouter,

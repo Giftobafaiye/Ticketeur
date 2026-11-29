@@ -1,18 +1,53 @@
 import { TRPCError } from '@trpc/server'
-import { eq, inArray } from 'drizzle-orm'
+import { asc, eq, inArray } from 'drizzle-orm'
 
-import { db, events, ticketTiers, type EventPendingChanges } from '@ticketur/db'
+import {
+  db,
+  events,
+  ticketTiers,
+  type EventPendingChanges,
+  type EventTierInput,
+} from '@ticketur/db'
 
 import { newId } from './ids'
+import { tableTierColumns } from './seating/config'
+import { asTRPCError } from './seating/errors'
+import {
+  createTierInventory,
+  reshapeTierInventory,
+  SYSTEM_ACTOR,
+  tierEditProblem,
+  tierHasClaims,
+  type InventoryActor,
+} from './seating/inventory'
 
 type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
+type ExistingTier = {
+  id: string
+  name: string
+  sold: number
+  kind: string
+}
+
+const isTableTier = (t: EventTierInput) =>
+  t.kind === 'table' && Boolean(t.table)
+
+// What a payload tier will hold: tickets, or every seat at its tables.
+function payloadQuantity(t: EventTierInput): number {
+  return isTableTier(t) && t.table
+    ? t.table.tableCount * t.table.seatsPerTable
+    : t.quantity
+}
+
 // Sold-ticket guardrails, shared by the submit-time pre-check and the
-// authoritative apply. A tier that has sold tickets can't be removed, and a
-// tier's capacity can't drop below what's already been sold. Throws
-// BAD_REQUEST with a friendly message; returns cleanly when the edit is safe.
+// authoritative apply. A tier that has sold tickets can't be removed, a
+// tier's capacity can't drop below what's already been sold, and a tier
+// can't change between counted tickets and tables. Throws BAD_REQUEST with a
+// friendly message; returns cleanly when the edit is safe. Table tiers get
+// further checks against their seats (tierEditProblem / reshapeTierInventory).
 function assertTierSoldConstraints(
-  existing: { id: string; name: string; sold: number }[],
+  existing: ExistingTier[],
   payloadTiers: EventPendingChanges['tiers']
 ) {
   const existingById = new Map(existing.map((t) => [t.id, t]))
@@ -31,7 +66,15 @@ function assertTierSoldConstraints(
   }
   for (const t of payloadTiers) {
     const current = t.id ? existingById.get(t.id) : undefined
-    if (current && t.quantity < current.sold) {
+    if (!current) continue
+    const kind = isTableTier(t) ? 'table' : 'general'
+    if (current.kind !== kind) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `"${current.name}" can't switch between tickets and tables. Add a new tier instead.`,
+      })
+    }
+    if (payloadQuantity(t) < current.sold) {
       throw new TRPCError({
         code: 'BAD_REQUEST',
         message: `"${t.name}" already has ${current.sold} sold; quantity can't be lower.`,
@@ -48,14 +91,24 @@ export async function assertEventEditAllowed(
   payload: EventPendingChanges
 ) {
   const existing = await db
-    .select({
-      id: ticketTiers.id,
-      name: ticketTiers.name,
-      sold: ticketTiers.sold,
-    })
+    .select()
     .from(ticketTiers)
     .where(eq(ticketTiers.eventId, eventId))
   assertTierSoldConstraints(existing, payload.tiers)
+
+  const payloadById = new Map(
+    payload.tiers.filter((t) => t.id).map((t) => [t.id!, t])
+  )
+  for (const before of existing) {
+    if (before.kind !== 'table') continue
+    const after = payloadById.get(before.id)
+    const problem = await tierEditProblem(
+      db,
+      before,
+      after && isTableTier(after) ? after.table! : null
+    )
+    if (problem) throw new TRPCError({ code: 'BAD_REQUEST', message: problem })
+  }
 }
 
 // Apply an edit payload to the live event and reconcile its tiers, inside a
@@ -63,15 +116,35 @@ export async function assertEventEditAllowed(
 // admin-approval path (a pending edit on a live event). Reads tiers with a row
 // lock and re-validates sold counts, so a purchase landing mid-approval can't
 // slip past. Tiers are matched by id; anything without a known id is new.
+//
+// Table tiers get their tables and seats created, added to or trimmed here,
+// in the same transaction (FR-02), and a change that would touch a seat
+// someone holds, has booked or blocked is refused (TC-017).
 export async function applyEventEdit(
   tx: DbTransaction,
   eventId: string,
-  payload: EventPendingChanges
+  payload: EventPendingChanges,
+  actor: InventoryActor = SYSTEM_ACTOR
 ) {
+  try {
+    await applyEventEditUnwrapped(tx, eventId, payload, actor)
+  } catch (err) {
+    throw asTRPCError(err)
+  }
+}
+
+async function applyEventEditUnwrapped(
+  tx: DbTransaction,
+  eventId: string,
+  payload: EventPendingChanges,
+  actor: InventoryActor
+) {
+  // In id order: the same order every seat checkout locks tiers in.
   const existingTiers = await tx
     .select()
     .from(ticketTiers)
     .where(eq(ticketTiers.eventId, eventId))
+    .orderBy(asc(ticketTiers.id))
     .for('update')
 
   assertTierSoldConstraints(existingTiers, payload.tiers)
@@ -104,27 +177,74 @@ export async function applyEventEdit(
     })
     .where(eq(events.id, eventId))
 
-  const removeIds = existingTiers
-    .filter((t) => !keptIds.has(t.id))
-    .map((t) => t.id)
-  if (removeIds.length > 0) {
-    await tx.delete(ticketTiers).where(inArray(ticketTiers.id, removeIds))
+  const removed = existingTiers.filter((t) => !keptIds.has(t.id))
+  for (const tier of removed) {
+    if (tier.kind === 'table' && (await tierHasClaims(tx, tier.id))) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `“${tier.name}” has seats held, booked or blocked, so it can’t be removed.`,
+      })
+    }
+  }
+  if (removed.length > 0) {
+    await tx.delete(ticketTiers).where(
+      inArray(
+        ticketTiers.id,
+        removed.map((t) => t.id)
+      )
+    )
   }
 
   for (const [idx, tier] of payload.tiers.entries()) {
-    if (tier.id && existingById.has(tier.id)) {
-      await tx
-        .update(ticketTiers)
-        .set({
-          name: tier.name,
-          quantity: tier.quantity,
-          priceMinor: tier.priceMinor,
-          sortOrder: idx,
+    const before = tier.id ? existingById.get(tier.id) : undefined
+    if (before) {
+      if (isTableTier(tier)) {
+        await tx
+          .update(ticketTiers)
+          .set({
+            name: tier.name,
+            sortOrder: idx,
+            ...tableTierColumns(tier.table!, tier.priceMinor),
+          })
+          .where(eq(ticketTiers.id, before.id))
+        await reshapeTierInventory(tx, {
+          eventId,
+          before,
+          config: tier.table!,
+          actor,
         })
-        .where(eq(ticketTiers.id, tier.id))
+      } else {
+        await tx
+          .update(ticketTiers)
+          .set({
+            name: tier.name,
+            quantity: tier.quantity,
+            priceMinor: tier.priceMinor,
+            sortOrder: idx,
+          })
+          .where(eq(ticketTiers.id, before.id))
+      }
+      continue
+    }
+
+    const id = newId('tier')
+    if (isTableTier(tier)) {
+      await tx.insert(ticketTiers).values({
+        id,
+        eventId,
+        name: tier.name,
+        sortOrder: idx,
+        ...tableTierColumns(tier.table!, tier.priceMinor),
+      })
+      await createTierInventory(tx, {
+        eventId,
+        tierId: id,
+        config: tier.table!,
+        actor,
+      })
     } else {
       await tx.insert(ticketTiers).values({
-        id: newId('tier'),
+        id,
         eventId,
         name: tier.name,
         quantity: tier.quantity,

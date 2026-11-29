@@ -1,11 +1,22 @@
 import { put } from '@vercel/blob'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import PDFDocument from 'pdfkit'
 import QRCode from 'qrcode'
 
 import { formatEventDateRange } from './dates'
+import { seatDisplay } from './seating/config'
 
-import { db, events, orders, ticketTiers, tickets } from '@ticketur/db'
+export { seatDisplay }
+
+import {
+  db,
+  eventSeats,
+  events,
+  eventTables,
+  orders,
+  ticketTiers,
+  tickets,
+} from '@ticketur/db'
 
 export function ticketUrl(baseUrl: string, code: string) {
   return `${baseUrl}/tickets/code/${code}`
@@ -47,18 +58,22 @@ export async function generateAndStoreTicketsPdf({
       createdAt: tickets.createdAt,
       tierName: ticketTiers.name,
       recipientName: tickets.recipientName,
+      tableLabel: eventTables.label,
+      seatNumber: eventSeats.number,
     })
     .from(tickets)
     .leftJoin(ticketTiers, eq(ticketTiers.id, tickets.tierId))
+    .leftJoin(eventSeats, eq(eventSeats.id, tickets.seatId))
+    .leftJoin(eventTables, eq(eventTables.id, eventSeats.tableId))
     .where(
-      recipientEmail
-        ? and(
-            eq(tickets.orderId, orderId),
-            eq(tickets.recipientEmail, recipientEmail)
-          )
-        : eq(tickets.orderId, orderId)
+      and(
+        eq(tickets.orderId, orderId),
+        // A revoked pass is not printed.
+        isNull(tickets.revokedAt),
+        recipientEmail ? eq(tickets.recipientEmail, recipientEmail) : undefined
+      )
     )
-    .orderBy(tickets.createdAt)
+    .orderBy(eventTables.position, eventSeats.number, tickets.createdAt)
   if (ticketRows.length === 0) return null
 
   const pdf = await renderTicketsPdf({
@@ -73,6 +88,7 @@ export async function generateAndStoreTicketsPdf({
       url: ticketUrl(baseUrl, t.code),
       tierName: t.tierName ?? 'General',
       holderName: t.recipientName || head.order.buyerName || 'Guest',
+      seat: t.tableLabel ? seatDisplay(t.tableLabel, t.seatNumber) : null,
     })),
   })
 
@@ -106,6 +122,8 @@ async function renderTicketsPdf(input: {
     url: string
     tierName: string
     holderName: string
+    // 'Table G-001 · Seat 3' for a table tier's pass.
+    seat: string | null
   }[]
 }): Promise<Buffer> {
   const doc = new PDFDocument({ size: 'A4', margin: 48 })
@@ -136,6 +154,11 @@ async function renderTicketsPdf(input: {
     doc.fontSize(10).fillColor('#6b7280')
     doc.text(`Ticket ${i + 1} of ${input.tickets.length}`, { align: 'center' })
     doc.text(`Tier: ${ticket.tierName}`, { align: 'center' })
+    if (ticket.seat) {
+      doc.fontSize(14).fillColor('#0F0F12')
+      doc.text(ticket.seat, { align: 'center' })
+      doc.fontSize(10).fillColor('#6b7280')
+    }
     doc.text(`Holder: ${ticket.holderName}`, { align: 'center' })
     doc.text(`Code: ${ticket.code}`, { align: 'center' })
   }
