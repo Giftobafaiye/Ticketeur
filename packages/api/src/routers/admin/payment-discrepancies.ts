@@ -27,6 +27,7 @@ const KINDS = [
   'undelivered',
   'registration_rejected',
   'votes_unusable',
+  'booking_cancelled',
 ] as const satisfies readonly PaymentDiscrepancyKind[]
 
 const STATUSES = ['open', 'resolved'] as const

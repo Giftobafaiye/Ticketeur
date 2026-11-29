@@ -19,6 +19,7 @@ import { addDays, format } from 'date-fns'
 import {
   events,
   eventVendors,
+  orderItems,
   orders,
   session,
   ticketTiers,
@@ -279,9 +280,12 @@ export const adminUsersRouter = createTRPCRouter({
             bannerUrl: events.bannerUrl,
             sold: sql<number>`coalesce(sum(${ticketTiers.sold}), 0)`,
             total: sql<number>`coalesce(sum(${ticketTiers.quantity}), 0)`,
-            revenue: sql<number>`coalesce(sum(${ticketTiers.sold} * ${ticketTiers.priceMinor}), 0)`.mapWith(
-              Number
-            ),
+            // Ticket sales at the prices paid (a table line counts its
+            // table once): sold × price would misprice whole-table sales.
+            revenue:
+              sql<number>`(select coalesce(sum(${orderItems.unitPriceMinor} * ${orderItems.quantity}), 0) from ${orderItems} join ${orders} on ${orders.id} = ${orderItems.orderId} where ${orders.eventId} = ${events.id} and ${orders.status} = 'paid' and ${orders.type} = 'ticket')`.mapWith(
+                Number
+              ),
           })
           .from(events)
           .leftJoin(ticketTiers, eq(ticketTiers.eventId, events.id))

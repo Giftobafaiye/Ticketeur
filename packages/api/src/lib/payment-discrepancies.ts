@@ -117,6 +117,24 @@ export async function recordDiscrepancy(
 }
 
 /**
+ * Record a discrepancy as part of the caller's transaction, and THROW if it
+ * can't be written. For a decision that creates the debt (an admin
+ * cancelling a paid booking), where losing the record would be worse than
+ * refusing the decision: the cancellation and its refund record commit
+ * together or not at all. Fulfilment uses recordDiscrepancy instead, which
+ * never throws, because a payment must never be rolled back.
+ */
+export async function recordDiscrepancyOrThrow(
+  tx: DbTransaction,
+  input: DiscrepancyInput
+): Promise<void> {
+  await tx
+    .insert(paymentDiscrepancies)
+    .values(toRow(input))
+    .onConflictDoNothing()
+}
+
+/**
  * Record a discrepancy in a transaction of its own.
  *
  * For the one case that cannot share fulfilment's transaction: the charge

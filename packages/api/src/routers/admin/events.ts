@@ -13,7 +13,14 @@ import {
 } from 'drizzle-orm'
 import { TRPCError } from '@trpc/server'
 
-import { events, eventVendors, ticketTiers, user } from '@ticketur/db'
+import {
+  events,
+  eventVendors,
+  orderItems,
+  orders,
+  ticketTiers,
+  user,
+} from '@ticketur/db'
 import type { EventStatus } from '@ticketur/db'
 
 import { adminProcedure, createTRPCRouter } from '../../trpc'
@@ -184,10 +191,25 @@ export const adminEventsRouter = createTRPCRouter({
 
       const totalSold = tierRows.reduce((acc, t) => acc + t.sold, 0)
       const totalQuantity = tierRows.reduce((acc, t) => acc + t.quantity, 0)
-      const totalRevenue = tierRows.reduce(
-        (acc, t) => acc + t.sold * t.priceMinor,
-        0
-      )
+      // Ticket sales at the prices paid, from the paid orders' lines: a table
+      // line counts its table once (sold × price would misprice tables).
+      const [revenueRow] = await ctx.db
+        .select({
+          revenue:
+            sql<number>`coalesce(sum(${orderItems.unitPriceMinor} * ${orderItems.quantity}), 0)`.mapWith(
+              Number
+            ),
+        })
+        .from(orderItems)
+        .innerJoin(orders, eq(orders.id, orderItems.orderId))
+        .where(
+          and(
+            eq(orders.eventId, ev.id),
+            eq(orders.status, 'paid'),
+            eq(orders.type, 'ticket')
+          )
+        )
+      const totalRevenue = revenueRow?.revenue ?? 0
 
       const vendorRows = await ctx.db
         .select({
@@ -241,7 +263,10 @@ export const adminEventsRouter = createTRPCRouter({
         tiers: tierRows.map((t) => ({
           id: t.id,
           name: t.name,
-          detail: `Tier ${t.sortOrder + 1} · ${t.quantity} total`,
+          detail:
+            t.kind === 'table' && t.seatsPerTable
+              ? `Tier ${t.sortOrder + 1} · ${t.quantity / t.seatsPerTable} tables × ${t.seatsPerTable} seats`
+              : `Tier ${t.sortOrder + 1} · ${t.quantity} total`,
           sold: t.sold,
           total: t.quantity,
           price: t.priceMinor,

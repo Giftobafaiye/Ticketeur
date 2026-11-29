@@ -10,6 +10,7 @@ export const DISCREPANCY_KINDS = [
   'undelivered',
   'registration_rejected',
   'votes_unusable',
+  'booking_cancelled',
 ] as const satisfies readonly DiscrepancyKind[]
 
 export const KIND_LABEL: Record<DiscrepancyKind, string> = {
@@ -19,6 +20,7 @@ export const KIND_LABEL: Record<DiscrepancyKind, string> = {
   undelivered: 'Paid, not delivered',
   registration_rejected: 'Application rejected',
   votes_unusable: 'Votes cannot be used',
+  booking_cancelled: 'Booking cancelled',
 }
 
 // One line stating what the customer is holding right now. An admin reading
@@ -36,6 +38,8 @@ export const KIND_SUMMARY: Record<DiscrepancyKind, string> = {
     'The applicant paid this registration fee in full, and the organizer then rejected their application and released the spot. They paid to take part and are not taking part, so the whole fee is owed back. Refund it in Flutterwave and record it here.',
   votes_unusable:
     'The charge bought votes for a contest that had already stopped accepting them when it cleared. The credits are on their account but can never be spent, so the whole charge is owed back. Refund it in Flutterwave and record it here.',
+  booking_cancelled:
+    'An admin cancelled this table or seat booking: its passes were revoked and its seats went back on sale, so the whole charge is owed back. Refund it in Flutterwave and record it here.',
 }
 
 // Whether the customer received what they paid for. Drives the red/amber
@@ -48,6 +52,7 @@ export const KIND_SEVERITY: Record<DiscrepancyKind, 'warning' | 'danger'> = {
   undelivered: 'danger',
   registration_rejected: 'danger',
   votes_unusable: 'danger',
+  booking_cancelled: 'danger',
 }
 
 // Why the charge was recorded, as stored in `reason`.
@@ -63,6 +68,9 @@ export const REASON_LABEL: Record<string, string> = {
   application_rejected:
     'The organizer rejected the application this fee paid for',
   voting_closed: 'Voting had closed by the time the payment cleared',
+  seats_unavailable:
+    'Paid after the seat hold lapsed, and the seats had gone to someone else',
+  booking_cancelled: 'An admin cancelled the booking',
 }
 
 export function reasonLabel(reason: string): string {

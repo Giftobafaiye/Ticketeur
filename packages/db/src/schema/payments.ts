@@ -64,6 +64,13 @@ export type PaymentDiscrepancyKind =
   // ("unless the order is delivered by hand instead") would be looking for a
   // delivery that cannot happen.
   | 'votes_unusable'
+  // An admin cancelled a paid seat booking (a table or seats): its passes
+  // were revoked and its seats went back on sale, so the whole charge is
+  // owed back. Written by admin.transactions.cancelSeatBooking, never by
+  // fulfilment. The order is 'cancelled', so it has already left the
+  // organizer's earnings; this is not an OWED_BACK kind (that would take it
+  // off twice).
+  | 'booking_cancelled'
 
 // Resolution is an explicit human action. Nothing in this codebase moves a row
 // to 'resolved' on its own — refunds happen by hand in Flutterwave and an

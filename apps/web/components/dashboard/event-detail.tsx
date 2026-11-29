@@ -18,6 +18,7 @@ import {
   Ticket01Icon,
   CheckmarkCircle02Icon,
   QrCodeScanIcon,
+  TableRoundIcon,
   ArchiveIcon,
   Delete02Icon,
   MusicNote03Icon,
@@ -241,6 +242,19 @@ export function EventDetail({ id }: { id: string }) {
               Check In
             </Link>
           ) : null}
+          {tiers.some((t) => t.kind === 'table') ? (
+            <Link
+              href={`/org/events/${event.id}/seating`}
+              className="text-primary hover:text-primary/80 inline-flex items-center gap-1.5 text-sm font-semibold transition-colors"
+            >
+              <HugeiconsIcon
+                icon={TableRoundIcon}
+                className="size-4"
+                strokeWidth={2}
+              />
+              Seating
+            </Link>
+          ) : null}
           {showEdit ? (
             <Link
               href={`/org/events/${event.id}/edit`}
@@ -387,7 +401,7 @@ export function EventDetail({ id }: { id: string }) {
               {tiers.map((t, idx) => (
                 <TicketTierRow
                   key={t.id}
-                  name={t.name}
+                  name={t.kind === 'table' ? `${t.name} (seats)` : t.name}
                   tierLabel={`Tier ${idx + 1}`}
                   sold={t.sold}
                   total={t.quantity}
