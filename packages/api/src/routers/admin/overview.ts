@@ -37,7 +37,7 @@ export const adminOverviewRouter = createTRPCRouter({
 
     const [revenueRow] = await ctx.db
       .select({
-        value: sql<number>`coalesce(sum(${orders.totalMinor}), 0)`,
+        value: sql<number>`coalesce(sum(${orders.totalMinor}), 0)`.mapWith(Number),
       })
       .from(orders)
       .where(eq(orders.status, 'paid'))
@@ -73,7 +73,7 @@ export const adminOverviewRouter = createTRPCRouter({
     const [discrepancyRow] = await ctx.db
       .select({
         value: count(paymentDiscrepancies.id),
-        owedMinor: sql<number>`coalesce(sum(case when ${paymentDiscrepancies.paidCurrency} = 'NGN' then coalesce(${paymentDiscrepancies.owedMinor}, 0) else 0 end), 0)`,
+        owedMinor: sql<number>`coalesce(sum(case when ${paymentDiscrepancies.paidCurrency} = 'NGN' then coalesce(${paymentDiscrepancies.owedMinor}, 0) else 0 end), 0)`.mapWith(Number),
       })
       .from(paymentDiscrepancies)
       .where(DISCREPANCY_OPEN)

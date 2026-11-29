@@ -3,6 +3,7 @@ import {
   text,
   timestamp,
   integer,
+  bigint,
   jsonb,
   index,
   boolean,
@@ -103,8 +104,9 @@ export const ticketTiers = pgTable(
       }),
     name: text('name').notNull(),
     quantity: integer('quantity').notNull(),
-    // Stored in minor units (e.g., kobo / cents) to avoid float drift
-    priceMinor: integer('price_minor').notNull(),
+    // Stored in minor units (e.g., kobo / cents) to avoid float drift.
+    // bigint: a table can cost more than int4's ₦21.47M ceiling.
+    priceMinor: bigint('price_minor', { mode: 'number' }).notNull(),
     sold: integer('sold').notNull().default(0),
     sortOrder: integer('sort_order').notNull().default(0),
   },
@@ -250,11 +252,16 @@ export const orders = pgTable(
     // subtotalMinor = priceMinor × quantity (tickets only)
     // feeMinor      = platform service fee applied at checkout
     // totalMinor    = subtotalMinor + feeMinor (this is what the buyer pays)
-    subtotalMinor: integer('subtotal_minor').notNull().default(0),
+    // bigint: an order of several tables passes int4's ₦21.47M ceiling.
+    subtotalMinor: bigint('subtotal_minor', { mode: 'number' })
+      .notNull()
+      .default(0),
     // Voucher discount applied to the subtotal (minor units). 0 when none.
-    discountMinor: integer('discount_minor').notNull().default(0),
-    feeMinor: integer('fee_minor').notNull().default(0),
-    totalMinor: integer('total_minor').notNull(),
+    discountMinor: bigint('discount_minor', { mode: 'number' })
+      .notNull()
+      .default(0),
+    feeMinor: bigint('fee_minor', { mode: 'number' }).notNull().default(0),
+    totalMinor: bigint('total_minor', { mode: 'number' }).notNull(),
     // Soft pointer to vouchers.id (no FK: vouchers references events, so a real
     // FK here would form an import cycle — same pattern as reports.subjectId).
     // The applied amount is captured in discountMinor regardless.
@@ -332,7 +339,7 @@ export const orderItems = pgTable(
       }),
     tierName: text('tier_name').notNull(),
     // Snapshot of the tier's priceMinor at purchase time (minor units).
-    unitPriceMinor: integer('unit_price_minor').notNull(),
+    unitPriceMinor: bigint('unit_price_minor', { mode: 'number' }).notNull(),
     quantity: integer('quantity').notNull(),
   },
   (t) => [

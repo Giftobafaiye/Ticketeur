@@ -635,7 +635,10 @@ export const eventsRouter = createTRPCRouter({
         .select({
           sold: sql<number>`COALESCE(SUM(${ticketTiers.sold}), 0)::int`,
           total: sql<number>`COALESCE(SUM(${ticketTiers.quantity}), 0)::int`,
-          revenueMinor: sql<number>`COALESCE(SUM(${ticketTiers.sold} * ${ticketTiers.priceMinor}), 0)::int`,
+          // No ::int: past ₦21.47M the cast overflows and the query fails.
+          revenueMinor: sql<number>`COALESCE(SUM(${ticketTiers.sold} * ${ticketTiers.priceMinor}), 0)`.mapWith(
+            Number
+          ),
         })
         .from(ticketTiers)
         .where(eq(ticketTiers.eventId, ev.id))

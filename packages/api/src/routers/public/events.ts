@@ -56,7 +56,11 @@ const listInput = z.object({
 
 // The cheapest ticket, the tickets sold across tiers, and whether every tier is
 // gone — per event, from the left-joined tiers.
-const minPriceSql = sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)::int`
+// No ::int on the price: price_minor is bigint, and a table priced over
+// ₦21.47M would make the cast fail the whole listing.
+const minPriceSql = sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)`.mapWith(
+  Number
+)
 const attendeeCountSql = sql<number>`COALESCE(SUM(${ticketTiers.sold}), 0)::int`
 const soldOutSql = sql<boolean>`(COUNT(${ticketTiers.id}) > 0 AND COALESCE(SUM(${ticketTiers.sold}), 0) >= COALESCE(SUM(${ticketTiers.quantity}), 0))`
 
@@ -272,10 +276,7 @@ export const publicEventsRouter = createTRPCRouter({
   featured: publicProcedure.query(async ({ ctx }) => {
     const today = new Date().toISOString().slice(0, 10)
 
-    const minPriceExpr =
-      sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)::int`.as(
-        'minPrice'
-      )
+    const minPriceExpr = minPriceSql.as('minPrice')
 
     const rows = await ctx.db
       .select({
@@ -314,10 +315,7 @@ export const publicEventsRouter = createTRPCRouter({
     .input(z.object({ id: z.string() }))
     .query(async ({ ctx, input }) => {
       const today = new Date().toISOString().slice(0, 10)
-      const minPriceExpr =
-        sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)::int`.as(
-          'minPrice'
-        )
+      const minPriceExpr = minPriceSql.as('minPrice')
 
       const rows = await ctx.db
         .select({

@@ -26,8 +26,12 @@ export const adminTransactionsRouter = createTRPCRouter({
   stats: adminProcedure.query(async ({ ctx }) => {
     const [row] = await ctx.db
       .select({
-        totalRevenue: sql<number>`coalesce(sum(${orders.totalMinor}), 0)`,
-        totalFees: sql<number>`coalesce(sum(${orders.feeMinor}), 0)`,
+        totalRevenue: sql<number>`coalesce(sum(${orders.totalMinor}), 0)`.mapWith(
+          Number
+        ),
+        totalFees: sql<number>`coalesce(sum(${orders.feeMinor}), 0)`.mapWith(
+          Number
+        ),
       })
       .from(orders)
       .where(PAID)

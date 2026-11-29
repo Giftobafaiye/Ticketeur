@@ -2,6 +2,7 @@ import {
   pgTable,
   text,
   integer,
+  bigint,
   timestamp,
   boolean,
   jsonb,
@@ -134,7 +135,7 @@ export const payouts = pgTable(
     organizerEmail: text('organizer_email').notNull().default(''),
     // Kobo. Whole naira only (CHECK below): Flutterwave transfers are sent in
     // naira and a fraction would be rounded somewhere nobody is looking.
-    amountMinor: integer('amount_minor').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     currency: text('currency').notNull().default('NGN'),
     status: text('status')
       .$type<PayoutStatus>()
@@ -211,10 +212,10 @@ export const payoutTransfers = pgTable(
       .$type<PayoutTransferStatus>()
       .notNull()
       .default('unconfirmed'),
-    amountMinor: integer('amount_minor').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     // Flutterwave's charge for the transfer, once it tells us. The platform
     // pays it; it is not taken from the organizer.
-    feeMinor: integer('fee_minor'),
+    feeMinor: bigint('fee_minor', { mode: 'number' }),
     completeMessage: text('complete_message').notNull().default(''),
     lastError: text('last_error').notNull().default(''),
     // The last Flutterwave transfer record we read, for whoever investigates.
@@ -241,7 +242,7 @@ export const payoutAdjustments = pgTable(
     // Soft pointer to user.id.
     organizerId: text('organizer_id').notNull(),
     // Kobo, signed. Negative takes money off the balance.
-    amountMinor: integer('amount_minor').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
     kind: text('kind').$type<PayoutAdjustmentKind>().notNull(),
     reason: text('reason').notNull(),
     createdBy: text('created_by').references(() => user.id, {

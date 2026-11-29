@@ -279,7 +279,9 @@ export const adminUsersRouter = createTRPCRouter({
             bannerUrl: events.bannerUrl,
             sold: sql<number>`coalesce(sum(${ticketTiers.sold}), 0)`,
             total: sql<number>`coalesce(sum(${ticketTiers.quantity}), 0)`,
-            revenue: sql<number>`coalesce(sum(${ticketTiers.sold} * ${ticketTiers.priceMinor}), 0)`,
+            revenue: sql<number>`coalesce(sum(${ticketTiers.sold} * ${ticketTiers.priceMinor}), 0)`.mapWith(
+              Number
+            ),
           })
           .from(events)
           .leftJoin(ticketTiers, eq(ticketTiers.eventId, events.id))
