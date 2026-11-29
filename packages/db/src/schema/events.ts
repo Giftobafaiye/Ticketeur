@@ -497,6 +497,10 @@ export const tickets = pgTable(
     // Set when the pass is withdrawn (its booking was cancelled). A revoked
     // pass never admits anyone, whatever its order says.
     revokedAt: timestamp('revoked_at'),
+    // When the buyer last emailed this pass to its guest (table bookings:
+    // the buyer names each guest after paying and sends them their pass).
+    // Also what keeps a pass from being re-sent over and over.
+    passSentAt: timestamp('pass_sent_at'),
   },
   (t) => [
     index('tickets_order_idx').on(t.orderId),

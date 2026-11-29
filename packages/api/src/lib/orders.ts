@@ -35,7 +35,11 @@ import {
   recordDiscrepancyStandalone,
   type DiscrepancyInput,
 } from './payment-discrepancies'
-import { generateAndStoreTicketsPdf, seatDisplay, ticketUrl } from './tickets-pdf'
+import {
+  generateAndStoreTicketsPdf,
+  seatDisplay,
+  ticketUrl,
+} from './tickets-pdf'
 import { sendVotePurchaseReceipt } from './vote-emails'
 import {
   creditVotePurchase,
@@ -187,6 +191,8 @@ export async function loadOrderItems(orderId: string) {
       tierName: orderItems.tierName,
       unitPriceMinor: orderItems.unitPriceMinor,
       quantity: orderItems.quantity,
+      // 'ticket', or a table tier's 'seat' / whole 'table'.
+      unit: orderItems.unit,
     })
     .from(orderItems)
     .where(eq(orderItems.orderId, orderId))
@@ -216,6 +222,8 @@ export async function loadTicketsForOrder(orderId: string) {
       tableLabel: eventTables.label,
       seatNumber: eventSeats.number,
       revokedAt: tickets.revokedAt,
+      // When the buyer last emailed this pass to its guest.
+      passSentAt: tickets.passSentAt,
     })
     .from(tickets)
     .leftJoin(ticketTiers, eq(ticketTiers.id, tickets.tierId))
@@ -416,10 +424,13 @@ export async function fulfillOrder({
           .set({ status: 'failed', flwTransactionId: String(charge.id) })
           .where(and(eq(orders.id, order.id), eq(orders.status, 'pending')))
           .catch((updateErr: unknown) => {
-            console.error('[orders] could not fail an undeliverable seat order', {
-              orderId: order.id,
-              error: updateErr,
-            })
+            console.error(
+              '[orders] could not fail an undeliverable seat order',
+              {
+                orderId: order.id,
+                error: updateErr,
+              }
+            )
           })
       }
     }
@@ -858,7 +869,11 @@ async function mintSeatPasses(
         orderId: order.id,
         message: err.message,
       })
-      throw new OrderNotFulfillableError(order.id, order.type, 'seats_unavailable')
+      throw new OrderNotFulfillableError(
+        order.id,
+        order.type,
+        'seats_unavailable'
+      )
     }
     throw err
   }

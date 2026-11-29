@@ -13,6 +13,7 @@ import { publicFormsRouter } from './forms'
 import { publicVoteBalanceRouter } from './vote-balance'
 import { publicVoteCheckoutRouter } from './vote-checkout'
 import { publicVoteFreeRouter } from './vote-free'
+import { publicPassesRouter } from './passes'
 
 export const publicRouter = createTRPCRouter({
   checkout: publicCheckoutRouter,
@@ -28,6 +29,7 @@ export const publicRouter = createTRPCRouter({
   voteCheckout: publicVoteCheckoutRouter,
   voteBalance: publicVoteBalanceRouter,
   voteFree: publicVoteFreeRouter,
+  passes: publicPassesRouter,
 })
 
 export type PublicRouter = typeof publicRouter
