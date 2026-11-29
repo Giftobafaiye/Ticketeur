@@ -26,8 +26,9 @@ function table(
   return { id, position, capacity, freeSeats }
 }
 
-const tablesUsed = (seats: { tableId: string }[] | null) =>
-  [...new Set((seats ?? []).map((s) => s.tableId))]
+const tablesUsed = (seats: { tableId: string }[] | null) => [
+  ...new Set((seats ?? []).map((s) => s.tableId)),
+]
 
 test('a group sits together at a partly taken table before an untouched one (TC-026)', () => {
   const tables = [
@@ -94,28 +95,47 @@ test('config rules: what each booking mode needs', () => {
     prefix: 'G',
     tablePriceMinor: 500_000_000,
   }
-  assert.equal(tableConfigProblem({ ...base, bookingMode: 'flexible' }, 50_000_000), null)
-  assert.match(
-    tableConfigProblem({ ...base, bookingMode: 'flexible', tablePriceMinor: null }, 1) ?? '',
-    /whole table/
-  )
   assert.equal(
-    tableConfigProblem({ ...base, bookingMode: 'individual_only', tablePriceMinor: null }, 1),
+    tableConfigProblem({ ...base, bookingMode: 'flexible' }, 50_000_000),
     null
   )
   assert.match(
-    tableConfigProblem({ ...base, bookingMode: 'flexible', seatsPerTable: 0 }, 1) ?? '',
+    tableConfigProblem(
+      { ...base, bookingMode: 'flexible', tablePriceMinor: null },
+      1
+    ) ?? '',
+    /whole table/
+  )
+  assert.equal(
+    tableConfigProblem(
+      { ...base, bookingMode: 'individual_only', tablePriceMinor: null },
+      1
+    ),
+    null
+  )
+  assert.match(
+    tableConfigProblem(
+      { ...base, bookingMode: 'flexible', seatsPerTable: 0 },
+      1
+    ) ?? '',
     /Seats per table/
   )
   assert.match(
-    tableConfigProblem({ ...base, bookingMode: 'flexible', prefix: '--' }, 1) ?? '',
+    tableConfigProblem({ ...base, bookingMode: 'flexible', prefix: '--' }, 1) ??
+      '',
     /prefix/
   )
 })
 
 test('stored columns: quantity is every seat, price_minor the cheapest thing on sale', () => {
   const flexible = tableTierColumns(
-    { bookingMode: 'flexible', tableCount: 5, seatsPerTable: 10, prefix: 'g', tablePriceMinor: 500_000_000 },
+    {
+      bookingMode: 'flexible',
+      tableCount: 5,
+      seatsPerTable: 10,
+      prefix: 'g',
+      tablePriceMinor: 500_000_000,
+    },
     50_000_000
   )
   assert.equal(flexible.quantity, 50)
@@ -127,7 +147,13 @@ test('stored columns: quantity is every seat, price_minor the cheapest thing on 
   })
 
   const tableOnly = tableTierColumns(
-    { bookingMode: 'table_only', tableCount: 2, seatsPerTable: 8, prefix: 'V', tablePriceMinor: 3_000_000_000 },
+    {
+      bookingMode: 'table_only',
+      tableCount: 2,
+      seatsPerTable: 8,
+      prefix: 'V',
+      tablePriceMinor: 3_000_000_000,
+    },
     0
   )
   // ₦30M: past the old int4 ceiling.
@@ -138,17 +164,30 @@ test('stored columns: quantity is every seat, price_minor the cheapest thing on 
   })
 
   const singles = tableTierColumns(
-    { bookingMode: 'individual_only', tableCount: 1, seatsPerTable: 4, prefix: 'S', tablePriceMinor: 99 },
+    {
+      bookingMode: 'individual_only',
+      tableCount: 1,
+      seatsPerTable: 4,
+      prefix: 'S',
+      tablePriceMinor: 99,
+    },
     10_000
   )
   assert.equal(singles.tablePriceMinor, null)
-  assert.deepEqual(tablePricing(singles), { seatPriceMinor: 10_000, tablePriceMinor: null })
+  assert.deepEqual(tablePricing(singles), {
+    seatPriceMinor: 10_000,
+    tablePriceMinor: null,
+  })
 })
 
 const now = new Date('2026-12-01T10:00:00Z')
 const later = new Date('2026-12-01T10:15:00Z')
 const earlier = new Date('2026-12-01T09:45:00Z')
-const hold = (orderId: string, unit: 'seat' | 'table', expiresAt = later): ClaimView => ({
+const hold = (
+  orderId: string,
+  unit: 'seat' | 'table',
+  expiresAt = later
+): ClaimView => ({
   kind: 'hold',
   unit,
   orderId,
@@ -160,14 +199,23 @@ const booked = (orderId: string, unit: 'seat' | 'table'): ClaimView => ({
   orderId,
   expiresAt: null,
 })
-const blocked: ClaimView = { kind: 'blocked', unit: null, orderId: null, expiresAt: null }
-const seats = (...claims: (ClaimView | null)[]) => claims.map((claim) => ({ claim }))
+const blocked: ClaimView = {
+  kind: 'blocked',
+  unit: null,
+  orderId: null,
+  expiresAt: null,
+}
+const seats = (...claims: (ClaimView | null)[]) =>
+  claims.map((claim) => ({ claim }))
 
 test('seat status: a lapsed hold is free again (TC-009)', () => {
   const active = { status: 'active' as const }
   assert.equal(seatStatus(null, active, now), 'available')
   assert.equal(seatStatus(hold('o1', 'seat'), active, now), 'held')
-  assert.equal(seatStatus(hold('o1', 'seat', earlier), active, now), 'available')
+  assert.equal(
+    seatStatus(hold('o1', 'seat', earlier), active, now),
+    'available'
+  )
   assert.equal(seatStatus(booked('o1', 'seat'), active, now), 'booked')
   assert.equal(seatStatus(blocked, active, now), 'blocked')
   assert.equal(seatStatus(null, { status: 'blocked' }, now), 'blocked')
@@ -175,9 +223,15 @@ test('seat status: a lapsed hold is free again (TC-009)', () => {
 
 test('table status follows the PRD matrix (7.1, 8.2)', () => {
   const active = 'active' as const
-  assert.equal(tableStatus({ status: active, seats: seats(null, null, null) }, now), 'available')
   assert.equal(
-    tableStatus({ status: active, seats: seats(hold('o1', 'seat'), null, null) }, now),
+    tableStatus({ status: active, seats: seats(null, null, null) }, now),
+    'available'
+  )
+  assert.equal(
+    tableStatus(
+      { status: active, seats: seats(hold('o1', 'seat'), null, null) },
+      now
+    ),
     'partially_occupied'
   )
   assert.equal(
@@ -186,14 +240,28 @@ test('table status follows the PRD matrix (7.1, 8.2)', () => {
   )
   assert.equal(
     tableStatus(
-      { status: active, seats: seats(hold('o1', 'table'), hold('o1', 'table'), hold('o1', 'table')) },
+      {
+        status: active,
+        seats: seats(
+          hold('o1', 'table'),
+          hold('o1', 'table'),
+          hold('o1', 'table')
+        ),
+      },
       now
     ),
     'held'
   )
   assert.equal(
     tableStatus(
-      { status: active, seats: seats(booked('o1', 'table'), booked('o1', 'table'), booked('o1', 'table')) },
+      {
+        status: active,
+        seats: seats(
+          booked('o1', 'table'),
+          booked('o1', 'table'),
+          booked('o1', 'table')
+        ),
+      },
       now
     ),
     'booked'
@@ -201,7 +269,14 @@ test('table status follows the PRD matrix (7.1, 8.2)', () => {
   // Every seat taken, singly: full, but not a whole-table booking.
   assert.equal(
     tableStatus(
-      { status: active, seats: seats(booked('o1', 'seat'), booked('o2', 'seat'), hold('o3', 'seat')) },
+      {
+        status: active,
+        seats: seats(
+          booked('o1', 'seat'),
+          booked('o2', 'seat'),
+          hold('o3', 'seat')
+        ),
+      },
       now
     ),
     'unavailable'
@@ -211,11 +286,17 @@ test('table status follows the PRD matrix (7.1, 8.2)', () => {
     tableStatus(
       {
         status: active,
-        seats: seats(hold('o1', 'table', earlier), hold('o1', 'table', earlier)),
+        seats: seats(
+          hold('o1', 'table', earlier),
+          hold('o1', 'table', earlier)
+        ),
       },
       now
     ),
     'available'
   )
-  assert.equal(tableStatus({ status: 'blocked', seats: seats(null) }, now), 'blocked')
+  assert.equal(
+    tableStatus({ status: 'blocked', seats: seats(null) }, now),
+    'blocked'
+  )
 })

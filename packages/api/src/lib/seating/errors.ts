@@ -40,10 +40,13 @@ const TRPC_CODE: Record<InventoryErrorCode, TRPCError['code']> = {
 export function asTRPCError(err: unknown): unknown {
   if (!(err instanceof InventoryError)) return err
   if (err.code === 'INVENTORY_INTEGRITY_ERROR') {
-    console.error('[seating] inventory integrity error', { message: err.message })
+    console.error('[seating] inventory integrity error', {
+      message: err.message,
+    })
     return new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
-      message: 'Something is wrong with this event’s seating. Please try again.',
+      message:
+        'Something is wrong with this event’s seating. Please try again.',
     })
   }
   return new TRPCError({ code: TRPC_CODE[err.code], message: err.message })

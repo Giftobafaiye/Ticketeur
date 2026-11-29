@@ -60,9 +60,8 @@ const listInput = z.object({
 // gone — per event, from the left-joined tiers.
 // No ::int on the price: price_minor is bigint, and a table priced over
 // ₦21.47M would make the cast fail the whole listing.
-const minPriceSql = sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)`.mapWith(
-  Number
-)
+const minPriceSql =
+  sql<number>`COALESCE(MIN(${ticketTiers.priceMinor}), 0)`.mapWith(Number)
 const attendeeCountSql = sql<number>`COALESCE(SUM(${ticketTiers.sold}), 0)::int`
 const soldOutSql = sql<boolean>`(COUNT(${ticketTiers.id}) > 0 AND COALESCE(SUM(${ticketTiers.sold}), 0) >= COALESCE(SUM(${ticketTiers.quantity}), 0))`
 

@@ -88,7 +88,10 @@ export const eventSalesChannels = pgTable(
     id: text('id').primaryKey(),
     eventId: text('event_id')
       .notNull()
-      .references(() => events.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+      .references(() => events.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
     name: text('name').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
@@ -108,7 +111,10 @@ export const eventTables = pgTable(
     id: text('id').primaryKey(),
     eventId: text('event_id')
       .notNull()
-      .references(() => events.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+      .references(() => events.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
     tierId: text('tier_id')
       .notNull()
       .references(() => ticketTiers.id, {
@@ -156,7 +162,10 @@ export const eventSeats = pgTable(
     id: text('id').primaryKey(),
     eventId: text('event_id')
       .notNull()
-      .references(() => events.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+      .references(() => events.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
     tierId: text('tier_id')
       .notNull()
       .references(() => ticketTiers.id, {
@@ -218,7 +227,10 @@ export const seatClaims = pgTable(
       }),
     eventId: text('event_id')
       .notNull()
-      .references(() => events.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+      .references(() => events.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
     kind: text('kind').$type<SeatClaimKind>().notNull(),
     // How a hold or booking bought this seat. NULL for a block.
     unit: text('unit').$type<SeatClaimUnit>(),
@@ -292,7 +304,10 @@ export const inventoryEvents = pgTable(
     id: text('id').primaryKey(),
     eventId: text('event_id')
       .notNull()
-      .references(() => events.id, { onDelete: 'cascade', onUpdate: 'cascade' }),
+      .references(() => events.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
     tierId: text('tier_id'),
     tableId: text('table_id'),
     seatId: text('seat_id'),

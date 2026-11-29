@@ -30,7 +30,8 @@ type ExistingTier = {
   kind: string
 }
 
-const isTableTier = (t: EventTierInput) => t.kind === 'table' && Boolean(t.table)
+const isTableTier = (t: EventTierInput) =>
+  t.kind === 'table' && Boolean(t.table)
 
 // What a payload tier will hold: tickets, or every seat at its tables.
 function payloadQuantity(t: EventTierInput): number {

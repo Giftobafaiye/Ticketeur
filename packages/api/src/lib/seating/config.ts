@@ -14,10 +14,7 @@
 // tableTierColumns), so code that knows nothing about tables still shows a
 // correct "from ₦X".
 
-import type {
-  TableBookingMode,
-  TierTableConfig,
-} from '@ticketur/db/schema'
+import type { TableBookingMode, TierTableConfig } from '@ticketur/db/schema'
 
 export const TABLE_BOOKING_MODES = [
   'individual_only',
@@ -133,7 +130,10 @@ export function tableConfigProblem(
  * The ticket_tiers columns a table tier is stored with. Assumes
  * tableConfigProblem() returned null for this config.
  */
-export function tableTierColumns(config: TierTableConfig, seatPriceMinor: number) {
+export function tableTierColumns(
+  config: TierTableConfig,
+  seatPriceMinor: number
+) {
   const tablePriceMinor = sellsTables(config.bookingMode)
     ? (config.tablePriceMinor ?? 0)
     : null

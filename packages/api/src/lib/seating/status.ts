@@ -72,7 +72,9 @@ export function tableStatus(
     first.orderId !== null &&
     taken.every(
       (c) =>
-        c.unit === 'table' && c.orderId === first.orderId && c.kind === first.kind
+        c.unit === 'table' &&
+        c.orderId === first.orderId &&
+        c.kind === first.kind
     )
   if (oneTableOrder && first.kind === 'hold') return 'held'
   if (oneTableOrder && first.kind === 'booked') return 'booked'

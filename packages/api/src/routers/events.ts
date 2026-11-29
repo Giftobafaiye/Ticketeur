@@ -103,7 +103,8 @@ function checkTier(t: TierFields, ctx: z.RefinementCtx) {
     const problem = t.table
       ? tableConfigProblem(t.table, t.priceMinor)
       : 'Set up the tables for this tier.'
-    if (problem) ctx.addIssue({ code: 'custom', path: ['table'], message: problem })
+    if (problem)
+      ctx.addIssue({ code: 'custom', path: ['table'], message: problem })
   } else if (t.table) {
     ctx.addIssue({
       code: 'custom',
@@ -123,10 +124,7 @@ const updateTicketTierInput = ticketTierFields
 
 // Table numbers are unique within an event, so two table tiers can't share a
 // prefix (both would have a G-001).
-function checkTablePrefixes(
-  tiers: TierFields[],
-  ctx: z.RefinementCtx
-): void {
+function checkTablePrefixes(tiers: TierFields[], ctx: z.RefinementCtx): void {
   const seen = new Set<string>()
   for (const [i, t] of tiers.entries()) {
     if (t.kind !== 'table' || !t.table) continue
@@ -153,34 +151,36 @@ function inventoryActor(session: {
   }
 }
 
-const createEventInput = z.object({
-  title: z.string().trim().min(1),
-  description: z.string().trim().min(10),
-  date: z.string().min(1),
-  // ISO end date (YYYY-MM-DD) for multi-day events. Null/missing means
-  // single-day; the event runs only on `date`.
-  endDate: z.string().nullable().optional(),
-  time: z.string().min(1),
-  location: z.string().trim().min(1),
-  category: z.enum(EVENT_CATEGORIES).nullable().optional(),
-  bannerUrl: z.string().nullable().optional(),
-  features: z.array(z.string().trim()).default([]),
-  tiers: z.array(ticketTierInput).min(1),
-  assignedVendorIds: z.array(z.string()).default([]),
-  externalInvites: z
-    .array(
-      z.object({
-        businessName: z.string().trim().min(1),
-        contactName: z.string().trim().min(1),
-        email: z.email(),
-        phone: z.string().trim().min(1),
-      })
-    )
-    .default([]),
-  // A request, not an instruction: resolveCreateStatus decides what is
-  // stored. An organizer asking to go live is answered with the review queue.
-  status: createStatusEnum.default('in-review'),
-}).superRefine((v, ctx) => checkTablePrefixes(v.tiers, ctx))
+const createEventInput = z
+  .object({
+    title: z.string().trim().min(1),
+    description: z.string().trim().min(10),
+    date: z.string().min(1),
+    // ISO end date (YYYY-MM-DD) for multi-day events. Null/missing means
+    // single-day; the event runs only on `date`.
+    endDate: z.string().nullable().optional(),
+    time: z.string().min(1),
+    location: z.string().trim().min(1),
+    category: z.enum(EVENT_CATEGORIES).nullable().optional(),
+    bannerUrl: z.string().nullable().optional(),
+    features: z.array(z.string().trim()).default([]),
+    tiers: z.array(ticketTierInput).min(1),
+    assignedVendorIds: z.array(z.string()).default([]),
+    externalInvites: z
+      .array(
+        z.object({
+          businessName: z.string().trim().min(1),
+          contactName: z.string().trim().min(1),
+          email: z.email(),
+          phone: z.string().trim().min(1),
+        })
+      )
+      .default([]),
+    // A request, not an instruction: resolveCreateStatus decides what is
+    // stored. An organizer asking to go live is answered with the review queue.
+    status: createStatusEnum.default('in-review'),
+  })
+  .superRefine((v, ctx) => checkTablePrefixes(v.tiers, ctx))
 
 // Editing never changes an event's status directly (publishing is a separate
 // action) or its vendor roster, so this is the create shape minus those,
@@ -748,9 +748,10 @@ export const eventsRouter = createTRPCRouter({
       // overflows and the query fails.
       const [revenueRow] = await ctx.db
         .select({
-          revenueMinor: sql<number>`COALESCE(SUM(${orderItems.unitPriceMinor} * ${orderItems.quantity}), 0)`.mapWith(
-            Number
-          ),
+          revenueMinor:
+            sql<number>`COALESCE(SUM(${orderItems.unitPriceMinor} * ${orderItems.quantity}), 0)`.mapWith(
+              Number
+            ),
         })
         .from(orderItems)
         .innerJoin(orders, eq(orders.id, orderItems.orderId))

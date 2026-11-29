@@ -143,7 +143,10 @@ export const seatCheckoutProcedures = {
     .mutation(async ({ ctx, input }): Promise<ReserveResult> => {
       const baseUrl = getBaseUrl()
 
-      const repeat = await existingReservation(input.idempotencyKey, input.eventId)
+      const repeat = await existingReservation(
+        input.idempotencyKey,
+        input.eventId
+      )
       if (repeat) return repeat
 
       const [event] = await ctx.db
@@ -161,7 +164,10 @@ export const seatCheckoutProcedures = {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Event not found' })
       }
       if (event.status !== 'upcoming') {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Event is not on sale' })
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Event is not on sale',
+        })
       }
       if (hasEnded(event)) {
         throw new TRPCError({
@@ -327,7 +333,9 @@ export const seatCheckoutProcedures = {
               seats: seats.length,
               tables: [...new Set(seats.map((s) => s.tableLabel))],
               labels: seats.map((s) => s.seatLabel),
-              ...(isFree ? { free: true } : { expiresAt: holdExpiresAt.toISOString() }),
+              ...(isFree
+                ? { free: true }
+                : { expiresAt: holdExpiresAt.toISOString() }),
             },
           })
 
@@ -352,7 +360,10 @@ export const seatCheckoutProcedures = {
         // The same key arriving twice at once: one insert won, this one
         // lost on the unique index. Answer with the order that won.
         if (isUniqueViolation(err, 'orders_idempotency_key_idx')) {
-          const winner = await existingReservation(input.idempotencyKey, input.eventId)
+          const winner = await existingReservation(
+            input.idempotencyKey,
+            input.eventId
+          )
           if (winner) return winner
         }
         throw asTRPCError(err)
@@ -413,7 +424,8 @@ export const seatCheckoutProcedures = {
         })
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
-          message: 'We couldn’t open the payment page. Your seats were released; please try again.',
+          message:
+            'We couldn’t open the payment page. Your seats were released; please try again.',
         })
       }
       await ctx.db

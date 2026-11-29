@@ -354,7 +354,8 @@ export async function reshapeTierInventory(
             label: seatLabel(table.label, n),
           })
         }
-        for (const rows of chunks(added)) await tx.insert(eventSeats).values(rows)
+        for (const rows of chunks(added))
+          await tx.insert(eventSeats).values(rows)
       } else if (config.seatsPerTable < table.capacity) {
         await tx
           .delete(eventSeats)
@@ -370,7 +371,10 @@ export async function reshapeTierInventory(
       .update(eventTables)
       .set({ capacity: config.seatsPerTable, updatedAt: new Date() })
       .where(eq(eventTables.tierId, tierId))
-    changes.seatsPerTable = { from: before.seatsPerTable, to: config.seatsPerTable }
+    changes.seatsPerTable = {
+      from: before.seatsPerTable,
+      to: config.seatsPerTable,
+    }
   }
 
   if (prefix !== before.tablePrefix) {
@@ -630,9 +634,10 @@ export async function loadTierAvailability(
       label: eventTables.label,
       position: eventTables.position,
       capacity: eventTables.capacity,
-      taken: sql<number>`count(${seatClaims.id}) filter (where ${seatClaims.kind} <> 'hold' or ${gt(seatClaims.expiresAt, now)})`.mapWith(
-        Number
-      ),
+      taken:
+        sql<number>`count(${seatClaims.id}) filter (where ${seatClaims.kind} <> 'hold' or ${gt(seatClaims.expiresAt, now)})`.mapWith(
+          Number
+        ),
     })
     .from(eventTables)
     .leftJoin(
@@ -668,8 +673,7 @@ export async function loadTierAvailability(
 // ─── Choosing and claiming seats ───────────────────────────────────────────
 
 export type SeatRequest =
-  | { unit: 'table'; tableIds: string[] }
-  | { unit: 'seat'; quantity: number }
+  { unit: 'table'; tableIds: string[] } | { unit: 'seat'; quantity: number }
 
 export type PickedSeat = {
   seatId: string
@@ -1078,7 +1082,10 @@ export async function bookOrderSeats(
         .select({ seatId: seatClaims.seatId })
         .from(seatClaims)
         .where(
-          and(eq(seatClaims.orderId, args.orderId), isNull(seatClaims.releasedAt))
+          and(
+            eq(seatClaims.orderId, args.orderId),
+            isNull(seatClaims.releasedAt)
+          )
         )
     ).map((r) => r.seatId)
   )
@@ -1272,7 +1279,10 @@ export async function releaseOrderHolds(
   tx: DbTransaction,
   args: {
     orderId: string
-    reason: Extract<SeatClaimReleaseReason, 'cancelled' | 'payment_failed' | 'expired'>
+    reason: Extract<
+      SeatClaimReleaseReason,
+      'cancelled' | 'payment_failed' | 'expired'
+    >
     actor: InventoryActor
   }
 ): Promise<number> {
@@ -1339,10 +1349,7 @@ export async function setTableBlocked(
     .update(eventTables)
     .set({ status, updatedAt: new Date() })
     .where(
-      and(
-        eq(eventTables.id, table.id),
-        sql`${eventTables.status} <> ${status}`
-      )
+      and(eq(eventTables.id, table.id), sql`${eventTables.status} <> ${status}`)
     )
     .returning({ id: eventTables.id })
   if (updated) {
@@ -1448,7 +1455,10 @@ export async function allocateTables(
       and(eq(eventTables.eventId, args.eventId), inArray(eventTables.id, ids))
     )
   if (tables.length !== ids.length) {
-    throw new InventoryError('TABLE_NOT_FOUND', 'One of those tables doesn’t exist.')
+    throw new InventoryError(
+      'TABLE_NOT_FOUND',
+      'One of those tables doesn’t exist.'
+    )
   }
   const tierIds = [...new Set(tables.map((t) => t.tierId))]
   await lockTiers(tx, tierIds)
