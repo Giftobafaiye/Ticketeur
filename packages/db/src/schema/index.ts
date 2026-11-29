@@ -26,6 +26,9 @@ export type {
   ExternalVendorInviteStatus,
   OrderStatus,
   OrderType,
+  OrderItemUnit,
+  EventTierInput,
+  TierTableConfig,
   ActivityType,
   ReportSubjectType,
   ReportStatus,
@@ -111,3 +114,23 @@ export type {
   PayoutCodePurpose,
   PayoutActorType,
 } from './payouts'
+export {
+  eventSalesChannels,
+  eventTables,
+  eventSeats,
+  seatClaims,
+  inventoryEvents,
+  eventSalesChannelsRelations,
+  eventTablesRelations,
+  eventSeatsRelations,
+  seatClaimsRelations,
+} from './seating'
+export type {
+  TicketTierKind,
+  TableBookingMode,
+  EventTableStatus,
+  SeatClaimKind,
+  SeatClaimUnit,
+  SeatClaimReleaseReason,
+  InventoryActorType,
+} from './seating'

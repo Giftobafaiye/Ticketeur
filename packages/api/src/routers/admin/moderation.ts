@@ -967,7 +967,11 @@ export const adminModerationRouter = createTRPCRouter({
       // edit shrinks has sold more in the meantime it throws BAD_REQUEST and the
       // transaction rolls back, leaving the edit pending for the organizer to fix.
       await ctx.db.transaction(async (tx) => {
-        await applyEventEdit(tx, ev.id, payload)
+        await applyEventEdit(tx, ev.id, payload, {
+          type: 'admin',
+          id: ctx.session.user.id,
+          name: ctx.session.user.name,
+        })
         await tx
           .update(events)
           .set({ pendingChanges: null, pendingSubmittedAt: null })

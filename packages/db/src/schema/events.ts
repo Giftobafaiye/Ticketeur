@@ -6,11 +6,21 @@ import {
   bigint,
   jsonb,
   index,
+  uniqueIndex,
+  check,
   boolean,
 } from 'drizzle-orm/pg-core'
-import { relations } from 'drizzle-orm'
+import { relations, sql } from 'drizzle-orm'
 
 import { user } from './auth'
+// Circular on purpose: seating.ts references tiers, orders and events, and a
+// ticket references its seat. Every reference is a lazy callback, so neither
+// module reads the other while it is still loading.
+import {
+  eventSeats,
+  type TableBookingMode,
+  type TicketTierKind,
+} from './seating'
 
 // ─── Events ────────────────────────────────────────────────────────────────
 
@@ -35,7 +45,34 @@ export type EventPendingChanges = {
   category?: string | null
   bannerUrl?: string | null
   features: string[]
-  tiers: { id?: string; name: string; quantity: number; priceMinor: number }[]
+  tiers: EventTierInput[]
+}
+
+// A table tier's layout and prices, as the event form sends them. See
+// packages/api/src/lib/seating/config.ts for the rules.
+export type TierTableConfig = {
+  bookingMode: TableBookingMode
+  tableCount: number
+  seatsPerTable: number
+  // Table numbers are this plus the position: 'G' → G-001, G-002 …
+  prefix: string
+  // The price of a whole table; null when only single seats are sold.
+  tablePriceMinor: number | null
+}
+
+// One tier in an event create/edit payload. `kind` is absent on edits queued
+// before table tiers existed: those are all 'general'.
+//
+// For a table tier, `priceMinor` is the price of one seat and `quantity` is
+// ignored: the server stores tableCount × seatsPerTable. A table-only tier
+// sells no single seats, so its `priceMinor` is ignored too.
+export type EventTierInput = {
+  id?: string
+  name: string
+  quantity: number
+  priceMinor: number
+  kind?: TicketTierKind
+  table?: TierTableConfig | null
 }
 
 export const events = pgTable(
@@ -103,14 +140,47 @@ export const ticketTiers = pgTable(
         onUpdate: 'cascade',
       }),
     name: text('name').notNull(),
+    // General tier: tickets on sale. Table tier: seats in all its tables
+    // (tables × seats per table).
     quantity: integer('quantity').notNull(),
     // Stored in minor units (e.g., kobo / cents) to avoid float drift.
     // bigint: a table can cost more than int4's ₦21.47M ceiling.
+    //
+    // A table tier stores the price of the cheapest thing it sells, so every
+    // "from ₦X" and price sort stays right without knowing about tables: the
+    // seat price, or for a table-only tier the table price. Read a table
+    // tier's prices through tablePricing() in packages/api/src/lib/seating.
     priceMinor: bigint('price_minor', { mode: 'number' }).notNull(),
+    // General tier: tickets sold. Table tier: seats booked (paid, or recorded
+    // as sold through another channel). Holds are not counted here.
     sold: integer('sold').notNull().default(0),
     sortOrder: integer('sort_order').notNull().default(0),
+
+    // What the tier sells. 'table' tiers keep their inventory in
+    // event_tables / event_seats / seat_claims (schema/seating.ts).
+    kind: text('kind').$type<TicketTierKind>().notNull().default('general'),
+    // Table tiers only (NULL on a general tier, enforced below).
+    bookingMode: text('booking_mode').$type<TableBookingMode>(),
+    seatsPerTable: integer('seats_per_table'),
+    tablePrefix: text('table_prefix'),
+    // The price of a whole table; NULL when only single seats are sold.
+    tablePriceMinor: bigint('table_price_minor', { mode: 'number' }),
   },
-  (t) => [index('ticket_tiers_event_idx').on(t.eventId)]
+  (t) => [
+    index('ticket_tiers_event_idx').on(t.eventId),
+    check('ticket_tiers_kind_valid', sql`${t.kind} in ('general', 'table')`),
+    // A general tier carries no table settings; a table tier carries all of
+    // them, a table price exactly when whole tables are on sale, and a seat
+    // count that is a whole number of tables.
+    check(
+      'ticket_tiers_table_config',
+      sql`(${t.kind} = 'general' and ${t.bookingMode} is null and ${t.seatsPerTable} is null and ${t.tablePrefix} is null and ${t.tablePriceMinor} is null) or (${t.kind} = 'table' and ${t.bookingMode} in ('individual_only', 'table_only', 'flexible') and ${t.seatsPerTable} > 0 and ${t.tablePrefix} is not null and (${t.bookingMode} = 'individual_only') = (${t.tablePriceMinor} is null) and ${t.quantity} % ${t.seatsPerTable} = 0)`
+    ),
+    check(
+      'ticket_tiers_prices_non_negative',
+      sql`${t.priceMinor} >= 0 and (${t.tablePriceMinor} is null or ${t.tablePriceMinor} >= 0)`
+    ),
+  ]
 )
 
 export const ticketTiersRelations = relations(ticketTiers, ({ one, many }) => ({
@@ -289,9 +359,27 @@ export const orders = pgTable(
     ticketsPdfUrl: text('tickets_pdf_url'),
     paidAt: timestamp('paid_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
+
+    // Seat orders only. Until this moment the order's seats are held for it
+    // (seat_claims kind 'hold'); after it they go back on sale, and a payment
+    // that lands later is honoured only if the seats can be taken again.
+    holdExpiresAt: timestamp('hold_expires_at'),
+    // The key the buyer's browser sent with a seat checkout, so a repeated
+    // request (a double click, a retry after a dropped response) returns the
+    // same order instead of holding a second set of seats. Unique.
+    idempotencyKey: text('idempotency_key'),
+    // Flutterwave's hosted payment page for this order, kept so the buyer can
+    // go back to it while the seats are still held.
+    checkoutUrl: text('checkout_url'),
+    // Soft pointer to event_sales_channels.id: a sale the organizer recorded
+    // from another channel. Such orders are paid at ₦0 on Ticketeur.
+    salesChannelId: text('sales_channel_id'),
   },
   (t) => [
     index('orders_event_idx').on(t.eventId),
+    uniqueIndex('orders_idempotency_key_idx')
+      .on(t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} is not null`),
     index('orders_buyer_idx').on(t.buyerId),
     index('orders_flw_tx_ref_idx').on(t.flwTxRef),
     index('orders_buyer_email_idx').on(t.buyerEmail),
@@ -318,6 +406,8 @@ export const ordersRelations = relations(orders, ({ one, many }) => ({
 
 // ─── Order Items (one line per tier within an order) ──────────────────────
 
+export type OrderItemUnit = 'ticket' | 'seat' | 'table'
+
 // An order can span multiple tiers (e.g. 2× VIP + 1× General). Each line
 // snapshots the tier name and unit price at purchase time so receipts stay
 // correct even if the tier is later renamed or repriced.
@@ -338,9 +428,14 @@ export const orderItems = pgTable(
         onUpdate: 'cascade',
       }),
     tierName: text('tier_name').notNull(),
-    // Snapshot of the tier's priceMinor at purchase time (minor units).
+    // Snapshot of the price of one `unit` at purchase time (minor units).
     unitPriceMinor: bigint('unit_price_minor', { mode: 'number' }).notNull(),
+    // How many `unit`s: tickets, seats or whole tables.
     quantity: integer('quantity').notNull(),
+    // What one unit is: a 'ticket' of a general tier, or a 'seat' or a whole
+    // 'table' of a table tier. A table line's quantity counts tables, so its
+    // revenue is counted once per table, never per guest.
+    unit: text('unit').$type<OrderItemUnit>().notNull().default('ticket'),
   },
   (t) => [
     index('order_items_order_idx').on(t.orderId),
@@ -394,15 +489,32 @@ export const tickets = pgTable(
     checkedIn: boolean('checked_in').notNull().default(false),
     checkedInAt: timestamp('checked_in_at'),
     createdAt: timestamp('created_at').notNull().defaultNow(),
+    // Table tiers: the seat this pass admits to. NULL for general tickets.
+    seatId: text('seat_id').references(() => eventSeats.id, {
+      onDelete: 'set null',
+      onUpdate: 'cascade',
+    }),
+    // Set when the pass is withdrawn (its booking was cancelled). A revoked
+    // pass never admits anyone, whatever its order says.
+    revokedAt: timestamp('revoked_at'),
   },
   (t) => [
     index('tickets_order_idx').on(t.orderId),
     index('tickets_event_idx').on(t.eventId),
     index('tickets_code_idx').on(t.code),
+    // One live pass per seat. A seat whose booking was cancelled can be sold
+    // again; the old pass is revoked first.
+    uniqueIndex('tickets_live_seat_idx')
+      .on(t.seatId)
+      .where(sql`${t.seatId} is not null and ${t.revokedAt} is null`),
   ]
 )
 
 export const ticketsRelations = relations(tickets, ({ one }) => ({
+  seat: one(eventSeats, {
+    fields: [tickets.seatId],
+    references: [eventSeats.id],
+  }),
   order: one(orders, {
     fields: [tickets.orderId],
     references: [orders.id],

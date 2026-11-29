@@ -21,6 +21,8 @@ import {
   stillRunning,
 } from '../../lib/predicates'
 import { getFeeRates } from '../../lib/platform-settings'
+import { tablePricing } from '../../lib/seating/config'
+import { loadTierAvailability } from '../../lib/seating/inventory'
 import { EVENT_CATEGORIES, isEventCategory } from '../../lib/event-categories'
 
 const listInput = z.object({
@@ -414,9 +416,40 @@ export const publicEventsRouter = createTRPCRouter({
       // re-reads the rate and that figure is what gets charged.
       const feeRates = await getFeeRates(ctx.db)
 
+      // Table tiers: what can be bought right now, read off the seat claims
+      // (never a counter). Tables blocked by the organizer or allocated to
+      // another sales channel are not on sale here.
+      const tableTiers = tiers.filter((t) => t.kind === 'table')
+      const availability = await loadTierAvailability(
+        ctx.db,
+        tableTiers.map((t) => t.id)
+      )
+      const seating = Object.fromEntries(
+        tableTiers.map((t) => {
+          const a = availability.get(t.id)
+          const pricing = tablePricing(t)
+          return [
+            t.id,
+            {
+              bookingMode: t.bookingMode,
+              seatsPerTable: t.seatsPerTable ?? 0,
+              seatPriceMinor: pricing.seatPriceMinor,
+              tablePriceMinor: pricing.tablePriceMinor,
+              availableSeats: a?.availableSeats ?? 0,
+              availableTables: (a?.availableTables ?? []).map((table) => ({
+                id: table.id,
+                label: table.label,
+                capacity: table.capacity,
+              })),
+            },
+          ]
+        })
+      )
+
       return {
         event,
         tiers,
+        seating,
         vendors,
         minPriceMinor: minPrice ?? 0,
         hasEnded: ended,

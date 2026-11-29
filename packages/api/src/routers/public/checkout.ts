@@ -20,6 +20,8 @@ import { PAYMENT_CURRENCY, toFlutterwaveAmount } from '../../lib/payment-amount'
 import { hasEnded } from '../../lib/predicates'
 import { claimVoucherRedemption, validateVoucher } from '../../lib/vouchers'
 
+import { seatCheckoutProcedures } from './seat-checkout'
+
 const MAX_TICKETS_PER_ORDER = 50
 
 const attendeeInput = z.object({
@@ -69,6 +71,9 @@ const startInput = z
   })
 
 export const publicCheckoutRouter = createTRPCRouter({
+  // Seats and whole tables of a table tier: see ./seat-checkout.ts.
+  ...seatCheckoutProcedures,
+
   start: publicProcedure.input(startInput).mutation(async ({ ctx, input }) => {
     const baseUrl = getBaseUrl()
 
@@ -142,6 +147,7 @@ export const publicCheckoutRouter = createTRPCRouter({
         quantity: ticketTiers.quantity,
         sold: ticketTiers.sold,
         priceMinor: ticketTiers.priceMinor,
+        kind: ticketTiers.kind,
       })
       .from(ticketTiers)
       .where(
@@ -157,6 +163,15 @@ export const publicCheckoutRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'One of the selected tiers is unavailable',
+        })
+      }
+      // A table tier's seats are physical and held per seat at checkout;
+      // counting them here would sell seats the seat inventory never hands
+      // out. They are bought through checkout.reserveSeats.
+      if (tier.kind === 'table') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `${tier.name} is sold by table and seat. Choose your seats or table to buy it.`,
         })
       }
       const quantity = mergedQty.get(tierId)!

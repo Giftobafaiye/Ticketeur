@@ -5,7 +5,9 @@ import { tasks } from '@trigger.dev/sdk'
 
 import {
   db,
+  eventSeats,
   events,
+  eventTables,
   orderItems,
   orders,
   ticketTiers,
@@ -33,7 +35,7 @@ import {
   recordDiscrepancyStandalone,
   type DiscrepancyInput,
 } from './payment-discrepancies'
-import { generateAndStoreTicketsPdf, ticketUrl } from './tickets-pdf'
+import { generateAndStoreTicketsPdf, seatDisplay, ticketUrl } from './tickets-pdf'
 import { sendVotePurchaseReceipt } from './vote-emails'
 import {
   creditVotePurchase,
@@ -41,10 +43,16 @@ import {
   type VotePurchaseCredit,
 } from './votes'
 import { releaseVoucherClaim } from './vouchers'
+import { InventoryError } from './seating/errors'
+import {
+  bookOrderSeats,
+  releaseOrderHolds,
+  SYSTEM_ACTOR,
+} from './seating/inventory'
 
 // Re-exported so callers get the whole order/fulfillment surface from one
 // module (the PDF helpers live in tickets-pdf for import-cycle reasons).
-export { generateAndStoreTicketsPdf, ticketUrl }
+export { generateAndStoreTicketsPdf, seatDisplay, ticketUrl }
 
 // The tier ran out of stock between checkout and minting. Thrown by
 // mintOrderTickets so each caller can react in its own way (checkout surfaces
@@ -69,7 +77,12 @@ export class OrderNotFulfillableError extends Error {
     public readonly orderId: string,
     public readonly orderType: string,
     public readonly reason:
-      'unsupported_type' | RegistrationCreditFailure | VoteCreditFailure
+      | 'unsupported_type'
+      // A seat order paid after its hold lapsed, and the seats it held
+      // could not be taken again (13.3).
+      | 'seats_unavailable'
+      | RegistrationCreditFailure
+      | VoteCreditFailure
   ) {
     super(`Order ${orderId} (${orderType}) cannot be fulfilled: ${reason}`)
     this.name = 'OrderNotFulfillableError'
@@ -88,6 +101,8 @@ export type MintTicket = {
   tierName?: string
   recipientName: string | null
   recipientEmail: string | null
+  // Table tiers: the booked seat this pass admits to.
+  seatId?: string | null
 }
 
 // The one guarded ticket-minting path, shared by the free checkout flow and
@@ -140,6 +155,7 @@ export async function mintOrderTickets(
       code: randomUUID().replace(/-/g, ''),
       recipientName: t.recipientName,
       recipientEmail: t.recipientEmail,
+      seatId: t.seatId ?? null,
     }))
   )
 }
@@ -195,11 +211,18 @@ export async function loadTicketsForOrder(orderId: string) {
       checkedIn: tickets.checkedIn,
       checkedInAt: tickets.checkedInAt,
       createdAt: tickets.createdAt,
+      // Table tiers: the seat, and whether the pass was withdrawn.
+      seatId: tickets.seatId,
+      tableLabel: eventTables.label,
+      seatNumber: eventSeats.number,
+      revokedAt: tickets.revokedAt,
     })
     .from(tickets)
     .leftJoin(ticketTiers, eq(ticketTiers.id, tickets.tierId))
+    .leftJoin(eventSeats, eq(eventSeats.id, tickets.seatId))
+    .leftJoin(eventTables, eq(eventTables.id, eventSeats.tableId))
     .where(eq(tickets.orderId, orderId))
-    .orderBy(tickets.createdAt)
+    .orderBy(eventTables.position, eventSeats.number, tickets.createdAt)
 }
 
 // The gateway's own record of a charge, as Flutterwave's verify endpoints
@@ -378,6 +401,27 @@ export async function fulfillOrder({
             : 'fulfilment_failed',
         detail: err instanceof Error ? err.message.slice(0, 500) : '',
       })
+      // A late payment whose seats are gone can't be delivered by trying
+      // again later on its own: the seats it held are someone else's now.
+      // Failing the order (with the charge on it, as a rejected charge is)
+      // takes it out of the reconciliation job's retries, so the refund
+      // record above is the one answer. A payment that does still complete
+      // it later fulfils it from 'failed', as any charge can.
+      if (
+        err instanceof OrderNotFulfillableError &&
+        err.reason === 'seats_unavailable'
+      ) {
+        await db
+          .update(orders)
+          .set({ status: 'failed', flwTransactionId: String(charge.id) })
+          .where(and(eq(orders.id, order.id), eq(orders.status, 'pending')))
+          .catch((updateErr: unknown) => {
+            console.error('[orders] could not fail an undeliverable seat order', {
+              orderId: order.id,
+              error: updateErr,
+            })
+          })
+      }
     }
     throw err
   }
@@ -488,6 +532,13 @@ async function runFulfilment(
           .where(eq(orders.id, order.id))
         current = { ...order, status: 'failed', flwTransactionId }
         await releaseVoucherClaim(tx, order.id)
+        // A seat order's held seats go back on sale with it. A later charge
+        // that does pay still books them, if they are free (bookOrderSeats).
+        await releaseOrderHolds(tx, {
+          orderId: order.id,
+          reason: 'payment_failed',
+          actor: SYSTEM_ACTOR,
+        })
       }
       // A registration fee this charge didn't cover: the submission's spot is
       // released in the same transaction that fails the order. Idempotent, so
@@ -552,7 +603,7 @@ async function runFulfilment(
     const paidAt = new Date()
     await tx
       .update(orders)
-      .set({ status: 'paid', paidAt, flwTransactionId })
+      .set({ status: 'paid', paidAt, flwTransactionId, holdExpiresAt: null })
       .where(eq(orders.id, order.id))
 
     // Paid from 'failed' after an earlier charge was rejected: that charge's
@@ -597,7 +648,13 @@ async function runFulfilment(
 
     return {
       outcome: 'fulfilled',
-      order: { ...order, status: 'paid' as const, paidAt, flwTransactionId },
+      order: {
+        ...order,
+        status: 'paid' as const,
+        paidAt,
+        flwTransactionId,
+        holdExpiresAt: null,
+      },
       justFulfilled: true,
       credit,
     }
@@ -706,9 +763,17 @@ async function mintTicketsForOrder(
       tierId: orderItems.tierId,
       tierName: orderItems.tierName,
       quantity: orderItems.quantity,
+      unit: orderItems.unit,
     })
     .from(orderItems)
     .where(eq(orderItems.orderId, order.id))
+
+  // A seat order: its held seats become bookings and each gets a pass.
+  if (items.some((i) => i.unit === 'seat' || i.unit === 'table')) {
+    await mintSeatPasses(tx, order, items)
+    await countVoucher(tx, order)
+    return
+  }
 
   // Resolve who each ticket belongs to. A group order carries its attendees
   // (captured at checkout); a "for myself" order mints to the buyer, expanding
@@ -749,11 +814,15 @@ async function mintTicketsForOrder(
     throw err
   }
 
-  // An order that claimed its voucher use at checkout has already been
-  // counted. One that holds no claim (created before claims existed, or its
-  // claim was released while it sat unpaid) is counted now, unconditionally:
-  // the buyer has paid the discounted price, so the discount is honoured even
-  // if the voucher maxed out meanwhile. See lib/vouchers.ts.
+  await countVoucher(tx, order)
+}
+
+// An order that claimed its voucher use at checkout has already been
+// counted. One that holds no claim (created before claims existed, or its
+// claim was released while it sat unpaid) is counted now, unconditionally:
+// the buyer has paid the discounted price, so the discount is honoured even
+// if the voucher maxed out meanwhile. See lib/vouchers.ts.
+async function countVoucher(tx: DbTransaction, order: OrderRow): Promise<void> {
   if (order.voucherId && !order.voucherCounted) {
     await tx
       .update(vouchers)
@@ -764,6 +833,53 @@ async function mintTicketsForOrder(
       .set({ voucherCounted: true })
       .where(eq(orders.id, order.id))
   }
+}
+
+// A paid seat order's delivery: book the seats it holds (or take them again
+// after a lapsed hold, see bookOrderSeats) and mint one pass per seat, all in
+// fulfilment's transaction. If the seats can't be had, nothing is written and
+// the charge is recorded as owed back (fulfillOrder's catch).
+async function mintSeatPasses(
+  tx: DbTransaction,
+  order: OrderRow,
+  items: { tierId: string; tierName: string }[]
+): Promise<void> {
+  let seats
+  try {
+    seats = await bookOrderSeats(tx, {
+      orderId: order.id,
+      eventId: order.eventId,
+      expectedSeats: order.quantity,
+      actor: SYSTEM_ACTOR,
+    })
+  } catch (err) {
+    if (err instanceof InventoryError && err.code === 'INVENTORY_UNAVAILABLE') {
+      console.error('[orders] late payment: the seats are no longer free', {
+        orderId: order.id,
+        message: err.message,
+      })
+      throw new OrderNotFulfillableError(order.id, order.type, 'seats_unavailable')
+    }
+    throw err
+  }
+  // Never paid with passes missing: one pass per seat paid for, or nothing.
+  if (seats.length !== order.quantity) {
+    throw new Error(
+      `Seat order ${order.id} paid for ${order.quantity} seats but booked ${seats.length}`
+    )
+  }
+  const tierNameById = new Map(items.map((i) => [i.tierId, i.tierName]))
+  await mintOrderTickets(tx, {
+    orderId: order.id,
+    eventId: order.eventId,
+    tickets: seats.map((s) => ({
+      tierId: s.tierId,
+      tierName: tierNameById.get(s.tierId),
+      recipientName: order.buyerName || null,
+      recipientEmail: order.buyerEmail || null,
+      seatId: s.seatId,
+    })),
+  })
 }
 
 /**
@@ -844,7 +960,9 @@ export async function notifyOrderFulfilled({
     return
   }
 
-  const ticketRows = await loadTicketsForOrder(orderId)
+  const ticketRows = (await loadTicketsForOrder(orderId)).filter(
+    (t) => t.revokedAt === null
+  )
   if (ticketRows.length === 0) {
     // Order is paid but no tickets were minted. The buyer is charged and will
     // never receive tickets; previously this returned silently.
@@ -877,7 +995,10 @@ export async function notifyOrderFulfilled({
         tiers: new Map(),
         count: 0,
       } as Recipient)
-    const tierName = t.tierName ?? 'General'
+    // A table tier's passes say which table: "4× Gold · Table G-002".
+    const tierName = t.tableLabel
+      ? `${t.tierName ?? 'Table'} · Table ${t.tableLabel}`
+      : (t.tierName ?? 'General')
     r.tiers.set(tierName, (r.tiers.get(tierName) ?? 0) + 1)
     r.count += 1
     recipients.set(email, r)

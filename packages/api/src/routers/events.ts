@@ -3,9 +3,12 @@ import { and, asc, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 
 import {
+  eventSeats,
   events,
+  eventTables,
   eventVendors,
   externalVendorInvites,
+  orderItems,
   orders,
   ticketTiers,
   tickets,
@@ -18,7 +21,20 @@ import { generateUniqueEventSlug } from '../lib/slug'
 import { logActivity } from '../lib/activity'
 import { deliverExternalVendorInvites } from '../lib/vendor-invites'
 import { applyEventEdit, assertEventEditAllowed } from '../lib/events'
+import { seatDisplay } from '../lib/tickets-pdf'
 import { EVENT_CATEGORIES } from '../lib/event-categories'
+import {
+  normalizePrefix,
+  TABLE_BOOKING_MODES,
+  TABLE_LIMITS,
+  tableConfigProblem,
+  tableTierColumns,
+} from '../lib/seating/config'
+import { asTRPCError } from '../lib/seating/errors'
+import {
+  createTierInventory,
+  type InventoryActor,
+} from '../lib/seating/inventory'
 
 // ─── Creating an event: the status it starts in ────────────────────────────
 //
@@ -60,18 +76,82 @@ function resolveCreateStatus(
   return 'in-review'
 }
 
-const ticketTierInput = z.object({
+// A table tier's layout (see lib/seating/config.ts for the rules).
+const tableConfigInput = z.object({
+  bookingMode: z.enum(TABLE_BOOKING_MODES),
+  tableCount: z.number().int().min(1).max(TABLE_LIMITS.maxTables),
+  seatsPerTable: z.number().int().min(1).max(TABLE_LIMITS.maxSeatsPerTable),
+  prefix: z.string().trim().min(1).max(24),
+  tablePriceMinor: z.number().int().min(0).nullable(),
+})
+
+const ticketTierFields = z.object({
   name: z.string().trim().min(1),
   quantity: z.number().int().min(1),
-  // priceMinor: amount in minor units (e.g., kobo)
+  // priceMinor: amount in minor units (e.g., kobo). A table tier's seat price.
   priceMinor: z.number().int().min(0),
+  // Absent from older clients: a counted-ticket tier.
+  kind: z.enum(['general', 'table']).default('general'),
+  table: tableConfigInput.nullable().optional(),
 })
+
+type TierFields = z.infer<typeof ticketTierFields>
+
+// A table tier needs its layout, and a valid one; a ticket tier has none.
+function checkTier(t: TierFields, ctx: z.RefinementCtx) {
+  if (t.kind === 'table') {
+    const problem = t.table
+      ? tableConfigProblem(t.table, t.priceMinor)
+      : 'Set up the tables for this tier.'
+    if (problem) ctx.addIssue({ code: 'custom', path: ['table'], message: problem })
+  } else if (t.table) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['table'],
+      message: 'Only a table tier has tables.',
+    })
+  }
+}
+
+const ticketTierInput = ticketTierFields.superRefine(checkTier)
 
 // On edit, existing tiers carry their `id` so we can reconcile against
 // already-sold counts; new tiers added in the form come through without one.
-const updateTicketTierInput = ticketTierInput.extend({
-  id: z.string().optional(),
-})
+const updateTicketTierInput = ticketTierFields
+  .extend({ id: z.string().optional() })
+  .superRefine(checkTier)
+
+// Table numbers are unique within an event, so two table tiers can't share a
+// prefix (both would have a G-001).
+function checkTablePrefixes(
+  tiers: TierFields[],
+  ctx: z.RefinementCtx
+): void {
+  const seen = new Set<string>()
+  for (const [i, t] of tiers.entries()) {
+    if (t.kind !== 'table' || !t.table) continue
+    const prefix = normalizePrefix(t.table.prefix)
+    if (seen.has(prefix)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['tiers', i, 'table', 'prefix'],
+        message: `Another table tier already uses the prefix ${prefix}.`,
+      })
+    }
+    seen.add(prefix)
+  }
+}
+
+// Who is changing the seating, for its audit trail.
+function inventoryActor(session: {
+  user: { id: string; name: string; role?: string | null }
+}): InventoryActor {
+  return {
+    type: session.user.role === 'admin' ? 'admin' : 'organizer',
+    id: session.user.id,
+    name: session.user.name,
+  }
+}
 
 const createEventInput = z.object({
   title: z.string().trim().min(1),
@@ -100,7 +180,7 @@ const createEventInput = z.object({
   // A request, not an instruction: resolveCreateStatus decides what is
   // stored. An organizer asking to go live is answered with the review queue.
   status: createStatusEnum.default('in-review'),
-})
+}).superRefine((v, ctx) => checkTablePrefixes(v.tiers, ctx))
 
 // Editing never changes an event's status directly (publishing is a separate
 // action) or its vendor roster, so this is the create shape minus those,
@@ -123,6 +203,7 @@ const updateEventInput = z
     path: ['endDate'],
     message: 'End date must be on or after the start date',
   })
+  .superRefine((v, ctx) => checkTablePrefixes(v.tiers, ctx))
 
 const guestsInput = z.object({
   eventId: z.string(),
@@ -185,17 +266,36 @@ export const eventsRouter = createTRPCRouter({
           status,
         })
 
-        if (input.tiers.length > 0) {
-          await tx.insert(ticketTiers).values(
-            input.tiers.map((tier, idx) => ({
-              id: newId('tier'),
+        // Tables and seats for a table tier are created in this same
+        // transaction (FR-02): if any of it fails, the event isn't created.
+        for (const [idx, tier] of input.tiers.entries()) {
+          const tierId = newId('tier')
+          if (tier.kind === 'table' && tier.table) {
+            await tx.insert(ticketTiers).values({
+              id: tierId,
+              eventId,
+              name: tier.name,
+              sortOrder: idx,
+              ...tableTierColumns(tier.table, tier.priceMinor),
+            })
+            await createTierInventory(tx, {
+              eventId,
+              tierId,
+              config: tier.table,
+              actor: inventoryActor(ctx.session),
+            }).catch((err: unknown) => {
+              throw asTRPCError(err)
+            })
+          } else {
+            await tx.insert(ticketTiers).values({
+              id: tierId,
               eventId,
               name: tier.name,
               quantity: tier.quantity,
               priceMinor: tier.priceMinor,
               sortOrder: idx,
-            }))
-          )
+            })
+          }
         }
 
         if (input.assignedVendorIds.length > 0) {
@@ -326,7 +426,9 @@ export const eventsRouter = createTRPCRouter({
         return { id: ev.id, pending: true as const }
       }
 
-      await ctx.db.transaction((tx) => applyEventEdit(tx, ev.id, payload))
+      await ctx.db.transaction((tx) =>
+        applyEventEdit(tx, ev.id, payload, inventoryActor(ctx.session))
+      )
       await logActivity(ctx, {
         organizerId: ev.organizerId,
         type: 'event.updated',
@@ -635,15 +737,36 @@ export const eventsRouter = createTRPCRouter({
         .select({
           sold: sql<number>`COALESCE(SUM(${ticketTiers.sold}), 0)::int`,
           total: sql<number>`COALESCE(SUM(${ticketTiers.quantity}), 0)::int`,
-          // No ::int: past ₦21.47M the cast overflows and the query fails.
-          revenueMinor: sql<number>`COALESCE(SUM(${ticketTiers.sold} * ${ticketTiers.priceMinor}), 0)`.mapWith(
-            Number
-          ),
         })
         .from(ticketTiers)
         .where(eq(ticketTiers.eventId, ev.id))
 
-      const totalsRow = totals[0] ?? { sold: 0, total: 0, revenueMinor: 0 }
+      // Ticket sales at the prices paid: each paid order's lines, unit price
+      // × units. A table line's unit is the table, so its revenue counts
+      // once per table, not once per guest (sold × price would count a
+      // table's seats at the table price). No ::int: past ₦21.47M the cast
+      // overflows and the query fails.
+      const [revenueRow] = await ctx.db
+        .select({
+          revenueMinor: sql<number>`COALESCE(SUM(${orderItems.unitPriceMinor} * ${orderItems.quantity}), 0)`.mapWith(
+            Number
+          ),
+        })
+        .from(orderItems)
+        .innerJoin(orders, eq(orders.id, orderItems.orderId))
+        .where(
+          and(
+            eq(orders.eventId, ev.id),
+            eq(orders.status, 'paid'),
+            eq(orders.type, 'ticket')
+          )
+        )
+
+      const totalsRow = {
+        sold: totals[0]?.sold ?? 0,
+        total: totals[0]?.total ?? 0,
+        revenueMinor: revenueRow?.revenueMinor ?? 0,
+      }
 
       const ordersTotal = await ctx.db
         .select({ count: sql<number>`COUNT(*)::int` })
@@ -716,10 +839,15 @@ export const eventsRouter = createTRPCRouter({
           checkedIn: tickets.checkedIn,
           checkedInAt: tickets.checkedInAt,
           purchasedAt: orders.paidAt,
+          tableLabel: eventTables.label,
+          seatNumber: eventSeats.number,
+          revokedAt: tickets.revokedAt,
         })
         .from(tickets)
         .innerJoin(orders, eq(orders.id, tickets.orderId))
         .leftJoin(ticketTiers, eq(ticketTiers.id, tickets.tierId))
+        .leftJoin(eventSeats, eq(eventSeats.id, tickets.seatId))
+        .leftJoin(eventTables, eq(eventTables.id, eventSeats.tableId))
         .where(and(...filters))
         .orderBy(asc(tickets.createdAt))
         .limit(input.pageSize)
@@ -741,6 +869,8 @@ export const eventsRouter = createTRPCRouter({
           checkedIn: r.checkedIn,
           checkedInAt: r.checkedInAt,
           purchasedAt: r.purchasedAt,
+          seat: r.tableLabel ? seatDisplay(r.tableLabel, r.seatNumber) : null,
+          revoked: r.revokedAt !== null,
         })),
         total: totalRows[0]?.count ?? 0,
         page: input.page,
@@ -765,11 +895,16 @@ export const eventsRouter = createTRPCRouter({
           recipientName: tickets.recipientName,
           buyerName: orders.buyerName,
           tierName: ticketTiers.name,
+          revokedAt: tickets.revokedAt,
+          tableLabel: eventTables.label,
+          seatNumber: eventSeats.number,
         })
         .from(tickets)
         .innerJoin(events, eq(events.id, tickets.eventId))
         .innerJoin(orders, eq(orders.id, tickets.orderId))
         .leftJoin(ticketTiers, eq(ticketTiers.id, tickets.tierId))
+        .leftJoin(eventSeats, eq(eventSeats.id, tickets.seatId))
+        .leftJoin(eventTables, eq(eventTables.id, eventSeats.tableId))
         .where(eq(tickets.code, input.code))
         .limit(1)
       const ticket = found[0]
@@ -791,6 +926,18 @@ export const eventsRouter = createTRPCRouter({
 
       const name = ticket.recipientName || ticket.buyerName || 'Guest'
       const tierName = ticket.tierName ?? 'General'
+      const seat = ticket.tableLabel
+        ? seatDisplay(ticket.tableLabel, ticket.seatNumber)
+        : null
+
+      // A revoked pass (its booking was cancelled) never admits anyone,
+      // whatever its order says.
+      if (input.checkedIn && ticket.revokedAt) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This pass was revoked — its booking was cancelled.',
+        })
+      }
 
       // A refunded, cancelled or failed order's tickets do not get in. Undoing
       // a check-in stays allowed so a mistaken scan can always be reversed.
@@ -834,6 +981,7 @@ export const eventsRouter = createTRPCRouter({
           changed: false,
           name,
           tierName,
+          seat,
         }
       }
 
@@ -844,6 +992,7 @@ export const eventsRouter = createTRPCRouter({
         changed: true,
         name,
         tierName,
+        seat,
       }
     }),
 })
