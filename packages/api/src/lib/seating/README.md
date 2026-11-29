@@ -193,6 +193,51 @@ guests, remaining capacity, and units sold through other channels.
     src/seating.integration.ts)
   ```
 
+- `../../seating.sandbox.ts`: the real thing against Flutterwave's
+  **sandbox**: a running copy of the web app on the local database, seats
+  held through its tRPC endpoint, real hosted payment pages, payments made
+  with the sandbox's mock bank account (charge `type=debit_ng_account`,
+  Access Bank 0690000031, then its mock authorisation form), and confirmed by
+  the app's own webhook route, `/checkout/return` page and reconciliation
+  cron. It covers a whole table, single seats, a buyer backing out, late
+  payments (table still free, and table gone), an underpayment, a missed
+  webhook, check-in and an admin cancellation (18 checks; passed on
+  2026-11-29). It refuses a non-local database or a non-test key.
+
+  1. Start the web app (after `next build`) on the test key, with outbound
+     email, Trigger.dev, blob storage and log shipping pointed at dummies so
+     nothing leaves the machine. `next start` also reads `apps/web/.env`, so
+     every one of those must be overridden explicitly:
+
+     ```sh
+     (cd apps/web && env -u AXIOM_API_KEY DATABASE_URL=… \
+       FLW_SECRET_KEY=FLWSECK_TEST-… FLW_SECRET_HASH=<any> CRON_SECRET=<≥16 chars> \
+       NEXT_PUBLIC_APP_URL=http://localhost:3100 BETTER_AUTH_URL=http://localhost:3100 \
+       APP_URLS=http://localhost:3100 BETTER_AUTH_SECRET=<32+ chars> \
+       TRIGGER_SECRET_KEY=tr_dev_disabled TRIGGER_API_URL=http://127.0.0.1:1 \
+       RESEND_API_KEY=re_disabled BREVO_API_KEY=xkeysib-disabled \
+       BLOB_READ_WRITE_TOKEN=vercel_blob_rw_disabled_x AXIOM_TOKEN=disabled \
+       RATE_LIMIT_ENABLED=false \
+       node node_modules/next/dist/bin/next start -p 3100)
+     ```
+
+  2. Run the script with the same key, hash and cron secret:
+
+     ```sh
+     (cd packages/api && E2E_BASE_URL=http://localhost:3100 \
+       FLW_SECRET_KEY=FLWSECK_TEST-… FLW_SECRET_HASH=<same> CRON_SECRET=<same> \
+       RESEND_API_KEY=re_placeholder \
+       BETTER_AUTH_SECRET=placeholder-placeholder-placeholder-42chars \
+       TRIGGER_SECRET_KEY=tr_dev_disabled TRIGGER_API_URL=http://127.0.0.1:1 \
+       node ../../node_modules/.pnpm/tsx@4.23.15/node_modules/tsx/dist/cli.mjs \
+       src/seating.sandbox.ts)
+     ```
+
+  Its users, event and refund records are deleted at the end; the sandbox
+  transactions stay in Flutterwave's test dashboard. Flutterwave's
+  `configurations.session_duration` was confirmed there too: the hosted page
+  reads "expired" once the hold's time is up.
+
 ## Deploying
 
 Migrations 0033 (money columns to bigint), 0034 (seating) and 0035

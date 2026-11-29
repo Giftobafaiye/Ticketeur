@@ -1458,6 +1458,11 @@ try {
 } finally {
   // Everything this run made hangs off its events and users.
   if (eventIds.length > 0) {
+    // Refund records are soft pointers on purpose (they outlive their
+    // orders), so they don't cascade with the event: remove this run's.
+    await db
+      .delete(paymentDiscrepancies)
+      .where(inArray(paymentDiscrepancies.eventId, eventIds))
     await db.delete(events).where(inArray(events.id, eventIds))
   }
   await db.delete(user).where(inArray(user.id, [org.id, other.id, admin.id]))
