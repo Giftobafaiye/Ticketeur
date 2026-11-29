@@ -9,13 +9,91 @@ import { ArrowLeft01Icon } from '@hugeicons/core-free-icons'
 
 import { cn } from '@ticketur/ui/lib/utils'
 import { Button } from '@ticketur/ui/components/button'
+import type { RouterOutputs } from '@ticketur/api'
+import {
+  normalizePrefix,
+  sellsSeats,
+  sellsTables,
+  tableTierColumns,
+} from '@ticketur/api/lib/seating/config'
 
 import { useTRPC } from '@/lib/trpc'
 import { formatShortDate } from '@/lib/date'
 import { useActionDialog } from '@/components/dashboard/action-dialog/store'
+import {
+  describeTableTier,
+  storedTableLayout,
+  type StoredTableColumns,
+  type TableTierLayout,
+} from '@/components/dashboard/moderation/event-mod-detail'
+
+type EventEdit = NonNullable<
+  RouterOutputs['admin']['moderation']['eventEditById']
+>
+type ProposedTier = EventEdit['proposed']['tiers'][number]
+// A live tier, with the table columns once the router sends them (see
+// StoredTableColumns).
+type LiveTier = EventEdit['current']['tiers'][number] &
+  Partial<StoredTableColumns>
 
 function naira(minor: number) {
   return minor === 0 ? 'Free' : `₦${(minor / 100).toLocaleString()}`
+}
+
+// A table tier's prices read "Seat ₦0", not "Seat Free".
+function nairaAmount(minor: number) {
+  return `₦${(minor / 100).toLocaleString()}`
+}
+
+// A proposed tier's table layout, or null for a ticket tier. Edits queued
+// before table tiers existed carry no kind: those are all ticket tiers.
+function proposedTableLayout(t: ProposedTier): TableTierLayout | null {
+  if (t.kind !== 'table' || !t.table) return null
+  const mode = t.table.bookingMode
+  return {
+    bookingMode: mode,
+    tableCount: t.table.tableCount,
+    seatsPerTable: t.table.seatsPerTable,
+    prefix: normalizePrefix(t.table.prefix),
+    // A table tier's priceMinor is its seat price, ignored when only whole
+    // tables are sold.
+    seatPriceMinor: sellsSeats(mode) ? t.priceMinor : null,
+    tablePriceMinor: sellsTables(mode) ? (t.table.tablePriceMinor ?? 0) : null,
+  }
+}
+
+// How a live tier reads: its table layout when the router sends one, else
+// its price and size (`unit` names what a table tier's size counts).
+function liveTierLine(t: LiveTier, unit: 'qty' | 'seats') {
+  const layout = storedTableLayout(t, t.quantity, t.priceMinor)
+  return layout
+    ? describeTableTier(layout, nairaAmount)
+    : `${naira(t.priceMinor)} · ${t.quantity} ${unit}`
+}
+
+// Whether the edit changes a live tier. A table tier is compared as it would
+// be stored (tableTierColumns): all its seats, and the price of the cheapest
+// thing it sells, which on a table-only tier is the table. Its other table
+// settings can only be compared once the router sends the live ones.
+function tierChanged(before: LiveTier, after: ProposedTier): boolean {
+  if (before.name !== after.name) return true
+  if (after.kind !== 'table' || !after.table) {
+    return (
+      before.quantity !== after.quantity ||
+      before.priceMinor !== after.priceMinor
+    )
+  }
+  const next = tableTierColumns(after.table, after.priceMinor)
+  const differs = <K extends keyof StoredTableColumns>(key: K) =>
+    before[key] !== undefined && before[key] !== next[key]
+  return (
+    before.quantity !== next.quantity ||
+    before.priceMinor !== next.priceMinor ||
+    differs('bookingMode') ||
+    differs('seatsPerTable') ||
+    differs('tablePrefix') ||
+    differs('tablePriceMinor')
+  )
 }
 
 function dateLabel(iso: string | null) {
@@ -199,16 +277,40 @@ export function EventEditDetailContent({ id }: { id: string }) {
         </h3>
         <div className="flex flex-col gap-2">
           {proposed.tiers.map((tier, i) => {
-            const currentTier = tier.id
+            const currentTier: LiveTier | undefined = tier.id
               ? current.tiers.find((c) => c.id === tier.id)
               : undefined
             const status = !currentTier
               ? 'new'
-              : currentTier.name !== tier.name ||
-                  currentTier.quantity !== tier.quantity ||
-                  currentTier.priceMinor !== tier.priceMinor
+              : tierChanged(currentTier, tier)
                 ? 'changed'
                 : 'unchanged'
+            const layout = proposedTableLayout(tier)
+            if (layout) {
+              // A table tier's line is too long to sit beside its name, so
+              // the before (if changed) and after go underneath.
+              return (
+                <div
+                  key={tier.id ?? `new-${i}`}
+                  className="border-border/60 flex flex-col gap-1 rounded-xl border px-4 py-3 text-sm"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="text-foreground font-semibold">
+                      {tier.name}
+                    </span>
+                    <TierBadge status={status} />
+                  </div>
+                  {currentTier && status === 'changed' ? (
+                    <span className="text-muted-foreground line-through">
+                      {liveTierLine(currentTier, 'seats')}
+                    </span>
+                  ) : null}
+                  <span className="text-foreground font-medium">
+                    {describeTableTier(layout, nairaAmount)}
+                  </span>
+                </div>
+              )
+            }
             return (
               <div
                 key={tier.id ?? `new-${i}`}
@@ -247,7 +349,7 @@ export function EventEditDetailContent({ id }: { id: string }) {
                 </span>
               </div>
               <span className="text-muted-foreground">
-                {naira(tier.priceMinor)} · {tier.quantity} qty
+                {liveTierLine(tier, 'qty')}
               </span>
             </div>
           ))}

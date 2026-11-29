@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { parseAsStringLiteral, useQueryState } from 'nuqs'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -9,6 +9,7 @@ import { toast } from 'sonner'
 import { useTRPC } from '@/lib/trpc'
 import {
   CREATE_EVENT_DEFAULTS,
+  tierPayload,
   type CreateEventValues,
 } from '@/lib/create-event-schema'
 
@@ -33,12 +34,9 @@ function buildPayload(
     category: values.category,
     bannerUrl: banner,
     features: values.features,
-    tiers: values.tiers.map((t) => ({
-      name: t.name,
-      quantity: t.quantity,
-      // Form prices are in major units (₦); convert to minor (kobo)
-      priceMinor: Math.round(t.price * 100),
-    })),
+    // Form prices are in major units (₦); tierPayload converts to minor (kobo)
+    // and adds a table tier's layout.
+    tiers: values.tiers.map((t) => tierPayload(t)),
     assignedVendorIds: values.assignedVendorIds,
     externalInvites: values.externalInvites,
     status,
@@ -55,6 +53,14 @@ export function CreateEventContent() {
     parseAsStringLiteral(STEP_VALUES).withDefault('form')
   )
   const [values, setValues] = useState<CreateEventValues>(CREATE_EVENT_DEFAULTS)
+  // The form hands over its values and asks to save in the same click,
+  // before the state above has updated, so the save reads them from here
+  // (as the edit page does). Reading `values` saved the previous values.
+  const latest = useRef<CreateEventValues>(CREATE_EVENT_DEFAULTS)
+  function handleChange(next: CreateEventValues) {
+    latest.current = next
+    setValues(next)
+  }
   const [banner, setBanner] = useState<string | null>(null)
   const [submitOpen, setSubmitOpen] = useState(false)
 
@@ -87,7 +93,7 @@ export function CreateEventContent() {
   )
 
   function handleSaveDraft() {
-    create.mutate(buildPayload(values, banner, 'draft'))
+    create.mutate(buildPayload(latest.current, banner, 'draft'))
   }
 
   function handleSubmit() {
@@ -108,7 +114,7 @@ export function CreateEventContent() {
       ) : (
         <FormView
           values={values}
-          onChange={setValues}
+          onChange={handleChange}
           banner={banner}
           onBannerChange={setBanner}
           onPreview={() => void setStep('preview')}

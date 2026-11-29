@@ -23,6 +23,11 @@ import {
   AvatarImage,
 } from '@ticketur/ui/components/avatar'
 import type { RouterOutputs } from '@ticketur/api'
+import {
+  BOOKING_MODE_LABEL,
+  tableLabel,
+  tablePricing,
+} from '@ticketur/api/lib/seating/config'
 
 import { ApproveRejectActions } from '@/components/dashboard/moderation/approve-reject-actions'
 import {
@@ -33,6 +38,88 @@ import {
 
 type PendingEvent = RouterOutputs['admin']['moderation']['eventById']
 type TicketTier = PendingEvent['tiers'][number]
+
+type TableBookingMode = keyof typeof BOOKING_MODE_LABEL
+
+// A table tier's layout and prices, from a stored tier or a proposed edit. A
+// price is null for what the tier doesn't sell.
+export type TableTierLayout = {
+  bookingMode: TableBookingMode
+  tableCount: number
+  seatsPerTable: number
+  prefix: string
+  seatPriceMinor: number | null
+  tablePriceMinor: number | null
+}
+
+// A stored tier's table columns (ticket_tiers). The moderation router's
+// eventById and eventEditById don't send them yet, so until they do, every
+// live tier on these pages reads as a ticket tier. Added under these names,
+// they arrive typed with no change here (see ReviewTier, and LiveTier in
+// event-edit-detail-content.tsx).
+export type StoredTableColumns = {
+  kind: string
+  bookingMode: TableBookingMode | null
+  seatsPerTable: number | null
+  tablePrefix: string | null
+  tablePriceMinor: number | null
+}
+
+type ReviewTier = TicketTier & Partial<StoredTableColumns>
+
+function countOf(n: number, noun: string) {
+  return `${n.toLocaleString('en-NG')} ${noun}${n === 1 ? '' : 's'}`
+}
+
+/**
+ * "Tables · 5 tables × 10 seats (G-001–G-005) · Seat ₦50,000 · Table ₦450,000
+ * · Single seats and whole tables"
+ */
+export function describeTableTier(
+  t: TableTierLayout,
+  money: (minor: number) => string
+): string {
+  const first = tableLabel(t.prefix, 1)
+  const range =
+    t.tableCount === 1 ? first : `${first}–${tableLabel(t.prefix, t.tableCount)}`
+  return [
+    `Tables · ${countOf(t.tableCount, 'table')} × ${countOf(t.seatsPerTable, 'seat')} (${range})`,
+    t.seatPriceMinor === null ? null : `Seat ${money(t.seatPriceMinor)}`,
+    t.tablePriceMinor === null ? null : `Table ${money(t.tablePriceMinor)}`,
+    BOOKING_MODE_LABEL[t.bookingMode],
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+/**
+ * A stored tier's table layout, or null for a ticket tier (or one whose table
+ * columns weren't sent). quantity is all its seats; priceMinor the price of
+ * the cheapest thing it sells, as ticket_tiers keeps them.
+ */
+export function storedTableLayout(
+  columns: Partial<StoredTableColumns>,
+  quantity: number,
+  priceMinor: number
+): TableTierLayout | null {
+  const { kind, bookingMode, seatsPerTable, tablePrefix } = columns
+  if (kind !== 'table' || !bookingMode || !seatsPerTable || !tablePrefix) {
+    return null
+  }
+  const prices = tablePricing({
+    kind,
+    priceMinor,
+    bookingMode,
+    tablePriceMinor: columns.tablePriceMinor ?? null,
+  })
+  return {
+    bookingMode,
+    tableCount: quantity / seatsPerTable,
+    seatsPerTable,
+    prefix: tablePrefix,
+    ...prices,
+  }
+}
 
 const TIER_STATUS_TONE: Record<TicketTier['status'], string> = {
   'sold-out': 'text-rose-500',
@@ -163,45 +250,61 @@ export function EventModDetail({ event }: { event: PendingEvent }) {
             Ticket Tier Sales
           </h3>
           <ul className="divide-border/60 divide-y">
-            {event.tiers.map((tier) => (
-              <li
-                key={tier.id}
-                className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 md:flex-row md:items-center md:justify-between"
-              >
-                <div className="flex items-start gap-3">
-                  <span
-                    className={cn(
-                      'mt-1 h-5 w-1 rounded-full',
-                      TIER_BAR_COLOR[tier.status]
-                    )}
-                  />
-                  <div className="flex flex-col">
-                    <span className="text-foreground text-sm font-semibold">
-                      {tier.name}
+            {event.tiers.map((tier: ReviewTier) => {
+              // A table tier: its layout and prices in place of the detail
+              // line, its seats as what's sold, and its listed price (the
+              // cheapest thing it sells) marked per seat or per table.
+              const layout = storedTableLayout(tier, tier.total, tier.price)
+              return (
+                <li
+                  key={tier.id}
+                  className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 md:flex-row md:items-center md:justify-between"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span
+                      className={cn(
+                        'mt-1 h-5 w-1 shrink-0 rounded-full',
+                        TIER_BAR_COLOR[tier.status]
+                      )}
+                    />
+                    <div className="flex min-w-0 flex-col">
+                      <span className="text-foreground text-sm font-semibold">
+                        {tier.name}
+                      </span>
+                      <span className="text-muted-foreground text-xs">
+                        {layout
+                          ? describeTableTier(layout, formatNaira)
+                          : tier.detail}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-3 md:gap-6">
+                    <span className="text-foreground text-sm">
+                      {tier.sold}/{tier.total}
+                      {layout ? ' seats' : ''}
                     </span>
-                    <span className="text-muted-foreground text-xs">
-                      {tier.detail}
+                    <span
+                      className={cn(
+                        'text-xs font-bold tracking-wide uppercase',
+                        TIER_STATUS_TONE[tier.status]
+                      )}
+                    >
+                      {TIER_STATUS_LABEL[tier.status]}
+                    </span>
+                    <span className="text-foreground text-sm font-semibold">
+                      {formatNaira(tier.price)}
+                      {layout ? (
+                        <span className="text-muted-foreground font-normal">
+                          {layout.seatPriceMinor !== null
+                            ? ' / seat'
+                            : ' / table'}
+                        </span>
+                      ) : null}
                     </span>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 md:gap-6">
-                  <span className="text-foreground text-sm">
-                    {tier.sold}/{tier.total}
-                  </span>
-                  <span
-                    className={cn(
-                      'text-xs font-bold tracking-wide uppercase',
-                      TIER_STATUS_TONE[tier.status]
-                    )}
-                  >
-                    {TIER_STATUS_LABEL[tier.status]}
-                  </span>
-                  <span className="text-foreground text-sm font-semibold">
-                    {formatNaira(tier.price)}
-                  </span>
-                </div>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         </section>
       ) : null}

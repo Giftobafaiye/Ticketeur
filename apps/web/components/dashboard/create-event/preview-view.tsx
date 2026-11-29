@@ -6,10 +6,18 @@ import { Edit02Icon } from '@hugeicons/core-free-icons'
 import { cn } from '@ticketur/ui/lib/utils'
 import { Button } from '@ticketur/ui/components/button'
 import { MarkdownView } from '@ticketur/ui/components/markdown-view'
+import {
+  BOOKING_MODE_LABEL,
+  sellsSeats,
+  sellsTables,
+} from '@ticketur/api/lib/seating/config'
 
 import {
   REGISTERED_VENDORS,
+  countOf,
+  tableLayout,
   type CreateEventValues,
+  type TicketTierValues,
 } from '@/lib/create-event-schema'
 import { formatEventDateRange } from '@/lib/date'
 
@@ -112,24 +120,28 @@ export function PreviewView({
               No ticket tiers added.
             </li>
           ) : (
-            values.tiers.map((t, i) => (
-              <li
-                key={i}
-                className="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between md:gap-4"
-              >
-                <span className="text-foreground text-sm font-semibold">
-                  {t.name}
-                </span>
-                <div className="flex items-center justify-between gap-6 md:gap-12">
-                  <span className="text-muted-foreground text-sm">
-                    {t.quantity}
+            values.tiers.map((t, i) =>
+              t.kind === 'table' ? (
+                <TableTierItem key={i} tier={t} />
+              ) : (
+                <li
+                  key={i}
+                  className="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between md:gap-4"
+                >
+                  <span className="text-foreground text-sm font-semibold">
+                    {t.name}
                   </span>
-                  <span className="text-foreground text-sm font-bold">
-                    {formatPrice(t.price)}
-                  </span>
-                </div>
-              </li>
-            ))
+                  <div className="flex items-center justify-between gap-6 md:gap-12">
+                    <span className="text-muted-foreground text-sm">
+                      {t.quantity}
+                    </span>
+                    <span className="text-foreground text-sm font-bold">
+                      {formatPrice(t.price)}
+                    </span>
+                  </div>
+                </li>
+              )
+            )
           )}
         </ul>
       </PreviewCard>
@@ -168,6 +180,53 @@ export function PreviewView({
         </Button>
       </div>
     </div>
+  )
+}
+
+// A table tier: its layout and how guests can buy under the name, its seats
+// where a ticket tier shows its quantity, and the seat and/or table price.
+function TableTierItem({ tier }: { tier: TicketTierValues }) {
+  const layout = tableLayout(tier)
+  const seats = (tier.tableCount ?? 0) * (tier.seatsPerTable ?? 0)
+  const mode = tier.bookingMode
+  return (
+    <li className="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between md:gap-4">
+      <div className="flex flex-col gap-0.5">
+        <span className="text-foreground text-sm font-semibold">
+          {tier.name}
+        </span>
+        <span className="text-muted-foreground text-xs">
+          {['Tables', layout?.sizes, layout?.range, BOOKING_MODE_LABEL[mode]]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+      </div>
+      <div className="flex items-center justify-between gap-6 md:gap-12">
+        <span className="text-muted-foreground text-sm">
+          {countOf(seats, 'seat')}
+        </span>
+        <div className="flex flex-col items-end gap-0.5 text-sm">
+          {sellsSeats(mode) ? (
+            <span className="text-foreground font-bold">
+              {formatPrice(tier.price)}
+              <span className="text-muted-foreground font-normal">
+                {' '}
+                / seat
+              </span>
+            </span>
+          ) : null}
+          {sellsTables(mode) ? (
+            <span className="text-foreground font-bold">
+              {tier.tablePrice === null ? '—' : formatPrice(tier.tablePrice)}
+              <span className="text-muted-foreground font-normal">
+                {' '}
+                / table
+              </span>
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </li>
   )
 }
 
