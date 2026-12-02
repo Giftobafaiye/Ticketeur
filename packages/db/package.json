@@ -10,7 +10,8 @@
     "./schema": "./src/schema/index.ts",
     "./client": "./src/client.ts",
     "./payouts": "./src/payouts/index.ts",
-    "./payouts/format": "./src/payouts/format.ts"
+    "./payouts/format": "./src/payouts/format.ts",
+    "./notices": "./src/notices/index.ts"
   },
   "scripts": {
     "db:generate": "drizzle-kit generate",

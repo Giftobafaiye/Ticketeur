@@ -3,6 +3,7 @@ import { and, asc, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm'
 import { TRPCError } from '@trpc/server'
 
 import {
+  eventNotices,
   payoutAccounts,
   payoutAdjustments,
   payoutEvents,
@@ -11,6 +12,7 @@ import {
   user,
   type PayoutStatus,
 } from '@ticketur/db'
+import { loadPostponedEvents } from '@ticketur/db/notices'
 import {
   balanceCovers,
   formatNaira,
@@ -31,6 +33,7 @@ import {
   payoutsMode,
 } from '../../lib/payouts'
 import { sendPayoutUpdateEmail } from '../../lib/payout-emails'
+import { deliverEventNoticesSafely } from '../../lib/event-notices'
 import { enqueuePayoutSend } from '../../lib/payout-transfers'
 
 // The admin side of payouts: every organizer's balance, the adjustments that
@@ -102,7 +105,9 @@ function queueWhere(filter: (typeof LIST_FILTERS)[number], q: string) {
   return and(...filters)
 }
 
-function adminActor(session: { user: { id: string; name: string } }): PayoutActor {
+function adminActor(session: {
+  user: { id: string; name: string }
+}): PayoutActor {
   return { type: 'admin', id: session.user.id, name: session.user.name }
 }
 
@@ -227,7 +232,10 @@ export const adminPayoutsRouter = createTRPCRouter({
           .orderBy(order)
           .limit(input.pageSize)
           .offset((input.page - 1) * input.pageSize),
-        ctx.db.select({ n: count(payouts.id) }).from(payouts).where(where),
+        ctx.db
+          .select({ n: count(payouts.id) })
+          .from(payouts)
+          .where(where),
       ])
 
       return {
@@ -288,8 +296,30 @@ export const adminPayoutsRouter = createTRPCRouter({
     const isSelf = p.organizerId === ctx.session.user.id
     const latest = transfers[transfers.length - 1]
 
+    // Postponed events whose paying buyers are emailed when this is paid,
+    // and, once it is, how those emails went.
+    const [postponed, noticeRows] = await Promise.all([
+      loadPostponedEvents(ctx.db, p.organizerId),
+      ctx.db
+        .select({
+          status: eventNotices.status,
+          n: sql<number>`count(*)`.mapWith(Number),
+        })
+        .from(eventNotices)
+        .where(eq(eventNotices.payoutId, p.id))
+        .groupBy(eventNotices.status),
+    ])
+
     return {
       payout: p,
+      postponedEvents: postponed.filter((e) => e.payingBuyers > 0),
+      buyerNotices: {
+        sent: noticeRows.find((r) => r.status === 'sent')?.n ?? 0,
+        pending:
+          (noticeRows.find((r) => r.status === 'pending')?.n ?? 0) +
+          (noticeRows.find((r) => r.status === 'sending')?.n ?? 0),
+        failed: noticeRows.find((r) => r.status === 'failed')?.n ?? 0,
+      },
       profile: profile
         ? {
             name: profile.name,
@@ -315,7 +345,11 @@ export const adminPayoutsRouter = createTRPCRouter({
         adjustmentsMinor: summary.adjustmentsMinor,
         earnedMinor: summary.earnedMinor,
       },
-      covers: balanceCovers(summary, p.amountMinor, isCommittedStatus(p.status)),
+      covers: balanceCovers(
+        summary,
+        p.amountMinor,
+        isCommittedStatus(p.status)
+      ),
       transfers: transfers.map((t) => ({
         id: t.id,
         attempt: t.attempt,
@@ -360,105 +394,116 @@ export const adminPayoutsRouter = createTRPCRouter({
   }),
 
   /** Approve a request. In `live` mode the transfer job then sends it. */
-  approve: adminProcedure.input(payoutIdInput).mutation(async ({ ctx, input }) => {
-    const mode = payoutsMode()
-    if (mode === 'off') {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: 'Payouts are switched off (PAYOUTS_MODE=off).',
-      })
-    }
-    const now = new Date()
-    const approved = await ctx.db.transaction(async (tx) => {
-      const row = await lockForDecision(tx, input.id, ctx.session.user.id)
-      if (row.status !== 'pending_review') throw wrongStatus(row.status)
-      const summary = await loadOrganizerBalance(tx, row.organizerId, { now })
-      if (!balanceCovers(summary, row.amountMinor, true)) {
+  approve: adminProcedure
+    .input(payoutIdInput)
+    .mutation(async ({ ctx, input }) => {
+      const mode = payoutsMode()
+      if (mode === 'off') {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
-          message: `The organizer's balance no longer covers this: ${formatNaira(summary.availableMinor)} after it. Something changed since the request — reject it, or record the change first.`,
+          message: 'Payouts are switched off (PAYOUTS_MODE=off).',
         })
       }
-      const moved = await transitionPayout(tx, {
-        payoutId: row.id,
-        from: ['pending_review'],
-        to: 'approved',
-        actor: adminActor(ctx.session),
-        set: {
-          reviewedBy: ctx.session.user.id,
-          reviewedByName: ctx.session.user.name,
-          reviewedAt: now,
-        },
-        now,
+      const now = new Date()
+      const approved = await ctx.db.transaction(async (tx) => {
+        const row = await lockForDecision(tx, input.id, ctx.session.user.id)
+        if (row.status !== 'pending_review') throw wrongStatus(row.status)
+        const summary = await loadOrganizerBalance(tx, row.organizerId, { now })
+        if (!balanceCovers(summary, row.amountMinor, true)) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: `The organizer's balance no longer covers this: ${formatNaira(summary.availableMinor)} after it. Something changed since the request — reject it, or record the change first.`,
+          })
+        }
+        const moved = await transitionPayout(tx, {
+          payoutId: row.id,
+          from: ['pending_review'],
+          to: 'approved',
+          actor: adminActor(ctx.session),
+          set: {
+            reviewedBy: ctx.session.user.id,
+            reviewedByName: ctx.session.user.name,
+            reviewedAt: now,
+          },
+          now,
+        })
+        if (!moved.ok) {
+          throw moved.reason === 'wrong_status'
+            ? wrongStatus(moved.status)
+            : new TRPCError({ code: 'NOT_FOUND', message: 'Payout not found' })
+        }
+        return moved.payout
       })
-      if (!moved.ok) {
-        throw moved.reason === 'wrong_status'
-          ? wrongStatus(moved.status)
-          : new TRPCError({ code: 'NOT_FOUND', message: 'Payout not found' })
-      }
-      return moved.payout
-    })
 
-    await sendPayoutUpdateEmail('approved', approved)
-    // In `live` mode the worker sends it. A lost enqueue is not lost money:
-    // the reconcile-payouts sweep sends anything left approved.
-    if (mode === 'live') await enqueuePayoutSend(approved.id)
-    return { ok: true as const, mode }
-  }),
+      await sendPayoutUpdateEmail('approved', approved)
+      // In `live` mode the worker sends it. A lost enqueue is not lost money:
+      // the reconcile-payouts sweep sends anything left approved.
+      if (mode === 'live') await enqueuePayoutSend(approved.id)
+      return { ok: true as const, mode }
+    }),
 
   /**
    * Send a payout whose last transfer definitively FAILED again, as a new
    * attempt with a new reference. Only from 'failed' — never from an attempt
    * whose outcome is unknown; that one is resolved below, by a person.
    */
-  retry: adminProcedure.input(payoutIdInput).mutation(async ({ ctx, input }) => {
-    if (payoutsMode() !== 'live') {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message:
-          'Automatic transfers are off. Pay it by hand and mark it paid, or set PAYOUTS_MODE=live.',
-      })
-    }
-    const now = new Date()
-    const approved = await ctx.db.transaction(async (tx) => {
-      const row = await lockForDecision(tx, input.id, ctx.session.user.id)
-      if (row.status !== 'failed') throw wrongStatus(row.status)
-      // Failure released the amount, so it has to fit on top again.
-      const summary = await loadOrganizerBalance(tx, row.organizerId, { now })
-      if (!balanceCovers(summary, row.amountMinor, false)) {
+  retry: adminProcedure
+    .input(payoutIdInput)
+    .mutation(async ({ ctx, input }) => {
+      if (payoutsMode() !== 'live') {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',
-          message: `The organizer's balance no longer covers this (${formatNaira(summary.availableMinor)} available).`,
-        })
-      }
-      const moved = await transitionPayout(tx, {
-        payoutId: row.id,
-        from: ['failed'],
-        to: 'approved',
-        actor: adminActor(ctx.session),
-        set: { failureReason: '' },
-        note: 'Retry',
-        now,
-      })
-      if (!moved.ok) {
-        throw moved.reason === 'wrong_status'
-          ? wrongStatus(moved.status)
-          : new TRPCError({ code: 'NOT_FOUND', message: 'Payout not found' })
-      }
-      return moved.payout
-    }).catch((err: unknown) => {
-      if (isUniqueViolationError(err)) {
-        throw new TRPCError({
-          code: 'CONFLICT',
           message:
-            'This organizer already has another withdrawal in progress. Finish that one first.',
+            'Automatic transfers are off. Pay it by hand and mark it paid, or set PAYOUTS_MODE=live.',
         })
       }
-      throw err
-    })
-    await enqueuePayoutSend(approved.id)
-    return { ok: true as const }
-  }),
+      const now = new Date()
+      const approved = await ctx.db
+        .transaction(async (tx) => {
+          const row = await lockForDecision(tx, input.id, ctx.session.user.id)
+          if (row.status !== 'failed') throw wrongStatus(row.status)
+          // Failure released the amount, so it has to fit on top again.
+          const summary = await loadOrganizerBalance(tx, row.organizerId, {
+            now,
+          })
+          if (!balanceCovers(summary, row.amountMinor, false)) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: `The organizer's balance no longer covers this (${formatNaira(summary.availableMinor)} available).`,
+            })
+          }
+          const moved = await transitionPayout(tx, {
+            payoutId: row.id,
+            from: ['failed'],
+            to: 'approved',
+            actor: adminActor(ctx.session),
+            set: { failureReason: '' },
+            note: 'Retry',
+            now,
+          })
+          if (!moved.ok) {
+            throw moved.reason === 'wrong_status'
+              ? wrongStatus(moved.status)
+              : new TRPCError({
+                  code: 'NOT_FOUND',
+                  message: 'Payout not found',
+                })
+          }
+          return moved.payout
+        })
+        .catch((err: unknown) => {
+          if (isUniqueViolationError(err)) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message:
+                'This organizer already has another withdrawal in progress. Finish that one first.',
+            })
+          }
+          throw err
+        })
+      await enqueuePayoutSend(approved.id)
+      return { ok: true as const }
+    }),
 
   /**
    * A transfer whose outcome never arrived: the create call timed out, and
@@ -575,7 +620,9 @@ export const adminPayoutsRouter = createTRPCRouter({
         }
         return moved.payout
       })
-      await sendPayoutUpdateEmail('rejected', rejected, { reason: input.reason })
+      await sendPayoutUpdateEmail('rejected', rejected, {
+        reason: input.reason,
+      })
       return { ok: true as const }
     }),
 
@@ -616,6 +663,9 @@ export const adminPayoutsRouter = createTRPCRouter({
         return moved.payout
       })
       await sendPayoutUpdateEmail('paid', paid, { reference: input.reference })
+      // Marking it paid queued emails to the buyers of the organizer's
+      // postponed events (transitionPayout); send them now.
+      await deliverEventNoticesSafely({ budgetMs: 20_000 })
       return { ok: true as const }
     }),
   /** The headline numbers, and the count the sidebar badge shows. */
@@ -731,7 +781,10 @@ export const adminPayoutsRouter = createTRPCRouter({
       ])
 
       if (!profile && summary.earnedMinor === 0 && payoutRows.length === 0) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organizer not found' })
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organizer not found',
+        })
       }
 
       return {
@@ -791,11 +844,7 @@ export const adminPayoutsRouter = createTRPCRouter({
         kind: z.enum(['paid_outside', 'correction']),
         direction: z.enum(['credit', 'debit']),
         // Kobo, positive; the direction gives the sign.
-        amountMinor: z
-          .number()
-          .int()
-          .positive()
-          .max(100_000_000_000),
+        amountMinor: z.number().int().positive().max(100_000_000_000),
         reason: z.string().trim().min(3).max(500),
       })
     )
@@ -814,7 +863,10 @@ export const adminPayoutsRouter = createTRPCRouter({
         .where(eq(user.id, input.organizerId))
         .limit(1)
       if (!exists) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organizer not found' })
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Organizer not found',
+        })
       }
 
       const signed =

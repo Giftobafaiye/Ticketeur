@@ -253,6 +253,13 @@
       "when": 1795968577255,
       "tag": "0035_guest_pass_sent",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796177766801,
+      "tag": "0036_event_postponement_notices",
+      "breakpoints": true
     }
   ]
 }

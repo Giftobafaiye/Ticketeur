@@ -14,6 +14,12 @@ import {
   tickets,
   user,
 } from '@ticketur/db'
+import {
+  countPostponementRecipients,
+  enqueueAdminPostponedNotices,
+  enqueuePostponementNotices,
+  postponementBatchKey,
+} from '@ticketur/db/notices'
 
 import { createTRPCRouter, organizerProcedure } from '../trpc'
 import { newId } from '../lib/ids'
@@ -21,6 +27,8 @@ import { generateUniqueEventSlug } from '../lib/slug'
 import { logActivity } from '../lib/activity'
 import { deliverExternalVendorInvites } from '../lib/vendor-invites'
 import { applyEventEdit, assertEventEditAllowed } from '../lib/events'
+import { deliverEventNoticesSafely } from '../lib/event-notices'
+import { hasEnded } from '../lib/predicates'
 import { seatDisplay } from '../lib/tickets-pdf'
 import { EVENT_CATEGORIES } from '../lib/event-categories'
 import {
@@ -220,6 +228,24 @@ const setCheckedInInput = z.object({
   // the same organizer also runs.
   eventId: z.string().optional(),
 })
+
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date')
+
+// Postponing a live event: to a later date, or to "date to be announced"
+// (date null). Takes effect at once; ticket holders and admins are emailed.
+const postponeInput = z
+  .object({
+    id: z.string(),
+    date: isoDay.nullable(),
+    endDate: isoDay.nullable().optional(),
+    time: z.string().trim().min(1).max(40).optional(),
+    // Shown to ticket holders in the email and on the event page.
+    note: z.string().trim().max(1000).default(''),
+  })
+  .refine((v) => !v.date || !v.endDate || v.endDate >= v.date, {
+    path: ['endDate'],
+    message: 'End date must be on or after the start date',
+  })
 
 const listInput = z.object({
   tab: z
@@ -429,6 +455,9 @@ export const eventsRouter = createTRPCRouter({
       await ctx.db.transaction((tx) =>
         applyEventEdit(tx, ev.id, payload, inventoryActor(ctx.session))
       )
+      // Moving a live event's date later postpones it, and queues emails to
+      // its ticket holders (applyEventEdit); send them now.
+      await deliverEventNoticesSafely({ budgetMs: 15_000 })
       await logActivity(ctx, {
         organizerId: ev.organizerId,
         type: 'event.updated',
@@ -436,6 +465,127 @@ export const eventsRouter = createTRPCRouter({
         payload: { title: payload.title },
       })
       return { id: ev.id, pending: false as const }
+    }),
+
+  // Postpones a live event, effective at once (buyers need to hear quickly):
+  // moves it to a later date, or to "date to be announced", and emails every
+  // ticket holder and paying buyer, and each admin. From then until it takes
+  // place, every payout to its organizer also emails its paying buyers
+  // (packages/db/src/notices). Postponing again (for instance once a new date
+  // is known) emails them again.
+  postpone: organizerProcedure
+    .input(postponeInput)
+    .mutation(async ({ ctx, input }) => {
+      const today = new Date().toISOString().slice(0, 10)
+      const result = await ctx.db.transaction(async (tx) => {
+        const [ev] = await tx
+          .select()
+          .from(events)
+          .where(eq(events.id, input.id))
+          .for('update')
+          .limit(1)
+        if (!ev) throw new TRPCError({ code: 'NOT_FOUND' })
+        if (
+          ev.organizerId !== ctx.session.user.id &&
+          ctx.session.user.role !== 'admin'
+        ) {
+          throw new TRPCError({ code: 'FORBIDDEN' })
+        }
+        if (ev.status !== 'upcoming') {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Only a live event can be postponed. Edit it instead.',
+          })
+        }
+        if (hasEnded(ev, today)) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'This event has already taken place.',
+          })
+        }
+        if (input.date) {
+          if (input.date < today) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'Pick a date in the future.',
+            })
+          }
+          if (ev.eventDate && input.date <= ev.eventDate) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message:
+                'A postponed event moves to a later date. To bring it forward, edit the event.',
+            })
+          }
+        } else if (!ev.eventDate) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'This event is already waiting for a new date.',
+          })
+        }
+
+        const now = new Date()
+        const endDate =
+          input.date && input.endDate && input.endDate !== input.date
+            ? input.endDate
+            : null
+        const time = input.time ?? ev.eventTime
+        // A queued edit must not undo the postponement when it's approved:
+        // it moves with the new date, or, with no date to give it, is
+        // withdrawn for the organizer to send again.
+        const pending = ev.pendingChanges
+        const pendingChanges = pending
+          ? input.date
+            ? { ...pending, date: input.date, endDate, time }
+            : null
+          : null
+        await tx
+          .update(events)
+          .set({
+            eventDate: input.date,
+            endDate,
+            eventTime: time,
+            postponedAt: now,
+            postponedFromDate: ev.postponedFromDate ?? ev.eventDate,
+            postponementNote: input.note,
+            pendingChanges,
+            ...(pending && !pendingChanges ? { pendingSubmittedAt: null } : {}),
+            updatedAt: now,
+          })
+          .where(eq(events.id, ev.id))
+
+        const batchKey = postponementBatchKey(ev.id, now)
+        const notified = await enqueuePostponementNotices(tx, {
+          eventId: ev.id,
+          batchKey,
+        })
+        await enqueueAdminPostponedNotices(tx, { eventId: ev.id, batchKey })
+        return {
+          organizerId: ev.organizerId,
+          title: ev.title,
+          from: ev.eventDate,
+          notified,
+          pendingWithdrawn: Boolean(pending && !pendingChanges),
+        }
+      })
+
+      await logActivity(ctx, {
+        organizerId: result.organizerId,
+        type: 'event.postponed',
+        eventId: input.id,
+        payload: {
+          title: result.title,
+          from: result.from,
+          to: input.date,
+          notified: result.notified,
+        },
+      })
+      await deliverEventNoticesSafely({ budgetMs: 20_000 })
+      return {
+        id: input.id,
+        notified: result.notified,
+        pendingWithdrawn: result.pendingWithdrawn,
+      }
     }),
 
   publish: organizerProcedure
@@ -782,11 +932,18 @@ export const eventsRouter = createTRPCRouter({
           )
         )
 
+      // Who a postponement would email: shown in the Postpone dialog.
+      const postponementRecipients = await countPostponementRecipients(
+        ctx.db,
+        ev.id
+      )
+
       return {
         event: ev,
         tiers,
         vendors,
         externalInvites,
+        postponementRecipients,
         sold: totalsRow.sold,
         total: totalsRow.total,
         revenueMinor: totalsRow.revenueMinor,

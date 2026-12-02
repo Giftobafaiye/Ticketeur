@@ -8,6 +8,12 @@ import {
   type EventPendingChanges,
   type EventTierInput,
 } from '@ticketur/db'
+import {
+  enqueueAdminPostponedNotices,
+  enqueuePostponementNotices,
+  hasPaidTicketOrders,
+  postponementBatchKey,
+} from '@ticketur/db/notices'
 
 import { newId } from './ids'
 import { tableTierColumns } from './seating/config'
@@ -156,6 +162,28 @@ async function applyEventEditUnwrapped(
       .filter((id): id is string => Boolean(id) && existingById.has(id!))
   )
 
+  // An edit that moves a live event to a later date after tickets have sold
+  // is a postponement: it is recorded as one, and its ticket holders and the
+  // admins are told, exactly as with the Postpone action. The caller sends
+  // the queued emails after commit.
+  const [current] = await tx
+    .select({
+      status: events.status,
+      eventDate: events.eventDate,
+      postponedFromDate: events.postponedFromDate,
+    })
+    .from(events)
+    .where(eq(events.id, eventId))
+    .for('update')
+    .limit(1)
+  const postponedAt = new Date()
+  const postpones =
+    current?.status === 'upcoming' &&
+    current.eventDate !== null &&
+    Boolean(payload.date) &&
+    payload.date > current.eventDate &&
+    (await hasPaidTicketOrders(tx, eventId))
+
   await tx
     .update(events)
     .set({
@@ -173,9 +201,21 @@ async function applyEventEditUnwrapped(
       ...(payload.category !== undefined && { category: payload.category }),
       bannerUrl: payload.bannerUrl ?? null,
       features: payload.features,
+      ...(postpones && current
+        ? {
+            postponedAt,
+            postponedFromDate: current.postponedFromDate ?? current.eventDate,
+          }
+        : {}),
       updatedAt: new Date(),
     })
     .where(eq(events.id, eventId))
+
+  if (postpones) {
+    const batchKey = postponementBatchKey(eventId, postponedAt)
+    await enqueuePostponementNotices(tx, { eventId, batchKey })
+    await enqueueAdminPostponedNotices(tx, { eventId, batchKey })
+  }
 
   const removed = existingTiers.filter((t) => !keptIds.has(t.id))
   for (const tier of removed) {

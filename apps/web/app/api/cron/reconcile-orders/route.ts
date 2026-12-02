@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { getBaseUrl } from '@ticketur/api/lib/base-url'
 import { reconcilePendingOrders } from '@ticketur/api/lib/reconcile-orders'
+import { deliverEventNoticesSafely } from '@ticketur/api/lib/event-notices'
 import { env } from '@ticketur/env/core'
 
 export const dynamic = 'force-dynamic'
@@ -59,7 +60,11 @@ export async function POST(req: Request) {
       baseUrl: getBaseUrl(),
       budgetMs: RUN_BUDGET_MS,
     })
-    return NextResponse.json({ ok: true, summary })
+    // The backstop for event notices (postponements, buyers told about a
+    // payout): anything a sender left queued goes out here, within 15
+    // minutes. Never fails the run.
+    const notices = await deliverEventNoticesSafely({ budgetMs: 10_000 })
+    return NextResponse.json({ ok: true, summary, notices })
   } catch (err) {
     console.error('[reconcile] run failed', { error: err })
     return NextResponse.json(

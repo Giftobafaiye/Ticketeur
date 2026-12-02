@@ -106,6 +106,18 @@ export const events = pgTable(
     // when nothing is pending. The columns above stay untouched until approval.
     pendingChanges: jsonb('pending_changes').$type<EventPendingChanges>(),
     pendingSubmittedAt: timestamp('pending_submitted_at'),
+    // Postponement. Set when the organizer postpones the event (or an
+    // approved edit moves a live event's date later after tickets sold).
+    // NULL when it was never postponed. An event counts as postponed until
+    // it has taken place, and so does one whose date is TBD (see
+    // packages/db/src/notices). Its ticket holders are emailed when it is
+    // postponed, and its paying buyers again whenever the organizer is paid
+    // out while it is still postponed.
+    postponedAt: timestamp('postponed_at'),
+    // The date it was due to happen before it was first postponed.
+    postponedFromDate: text('postponed_from_date'),
+    // The organizer's message to ticket holders about the postponement.
+    postponementNote: text('postponement_note').notNull().default(''),
     createdAt: timestamp('created_at').notNull().defaultNow(),
     updatedAt: timestamp('updated_at').notNull().defaultNow(),
   },
@@ -544,6 +556,7 @@ export type ActivityType =
   | 'event.edit_submitted'
   | 'event.edit_approved'
   | 'event.edit_rejected'
+  | 'event.postponed'
   | 'order.placed'
 
 export const activityLog = pgTable(

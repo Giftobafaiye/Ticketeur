@@ -31,6 +31,7 @@ import { adminProcedure, createTRPCRouter } from '../../trpc'
 import { deliverExternalVendorInvites } from '../../lib/vendor-invites'
 import { formatEventDateRange } from '../../lib/dates'
 import { applyEventEdit } from '../../lib/events'
+import { deliverEventNoticesSafely } from '../../lib/event-notices'
 import { logActivity } from '../../lib/activity'
 import { effectiveRules } from '../../lib/form-fields'
 import { reviewHistory } from '../../lib/form-review'
@@ -988,6 +989,9 @@ export const adminModerationRouter = createTRPCRouter({
           .set({ pendingChanges: null, pendingSubmittedAt: null })
           .where(eq(events.id, ev.id))
       })
+      // An approved edit that moved the date later postponed the event and
+      // queued emails to its ticket holders; send them now.
+      await deliverEventNoticesSafely({ budgetMs: 15_000 })
 
       const [organizer] = await ctx.db
         .select({ name: user.name, orgName: user.orgName, email: user.email })
