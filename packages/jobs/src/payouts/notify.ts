@@ -11,6 +11,19 @@ import type { Notify } from './engine'
 const ORGANIZER_PAYOUTS_URL = 'https://www.useticketeur.com/org/payouts'
 
 export const notifyOrganizer: Notify = async (kind, payout, extra) => {
+  if (kind === 'paid') {
+    // Marking the payout paid queued emails to the buyers of the organizer's
+    // postponed events; have the web app send them now (the 15-minute
+    // reconciliation run is the backstop).
+    try {
+      await tasks.trigger('deliver-event-notices', {})
+    } catch (err) {
+      logger.error('could not start delivering event notices', {
+        payoutId: payout.id,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
   try {
     if (!payout.organizerEmail.trim()) return
     await tasks.trigger('send-payout-update', {

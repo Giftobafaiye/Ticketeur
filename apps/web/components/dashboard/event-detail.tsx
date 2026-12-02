@@ -2,6 +2,7 @@
 
 import Link from 'next/link'
 import Image from 'next/image'
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -38,6 +39,7 @@ import { Button } from '@ticketur/ui/components/button'
 import { MarkdownView } from '@ticketur/ui/components/markdown-view'
 
 import { EventGuestList } from '@/components/dashboard/event-guest-list'
+import { PostponeEventDialog } from '@/components/dashboard/postpone-event-dialog'
 import { EventFormsPanel } from '@/components/dashboard/forms/event-forms-panel'
 import { EventContestsPanel } from '@/components/dashboard/contests/event-contests-panel'
 import { useTRPC } from '@/lib/trpc'
@@ -130,6 +132,8 @@ export function EventDetail({ id }: { id: string }) {
     })
   )
 
+  const [postponeOpen, setPostponeOpen] = useState(false)
+
   const publish = useMutation(
     trpc.org.events.publish.mutationOptions({
       onSuccess: () => {
@@ -163,6 +167,13 @@ export function EventDetail({ id }: { id: string }) {
 
   const { event, tiers, vendors, externalInvites, sold, total, revenueMinor } =
     data
+  const today = new Date().toISOString().slice(0, 10)
+  const lastDay = event.endDate ?? event.eventDate
+  const takenPlace = lastDay !== null && lastDay < today
+  // Postponed until it takes place; a TBD date counts too.
+  const postponed =
+    !takenPlace && (event.postponedAt !== null || event.eventDate === null)
+  const canPostpone = event.status === 'upcoming' && !takenPlace
   const status = event.status as EventStatus
   const showStats = status === 'upcoming' || status === 'archived'
   const showStepper = status === 'in-review'
@@ -255,6 +266,20 @@ export function EventDetail({ id }: { id: string }) {
               Seating
             </Link>
           ) : null}
+          {canPostpone ? (
+            <button
+              type="button"
+              onClick={() => setPostponeOpen(true)}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-amber-600 transition-colors hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300"
+            >
+              <HugeiconsIcon
+                icon={Calendar03Icon}
+                className="size-4"
+                strokeWidth={2}
+              />
+              Postpone
+            </button>
+          ) : null}
           {showEdit ? (
             <Link
               href={`/org/events/${event.id}/edit`}
@@ -323,6 +348,40 @@ export function EventDetail({ id }: { id: string }) {
       </div>
 
       {showStepper ? <ReviewStepper /> : null}
+
+      {postponed ? (
+        <div className="shrink-0 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm dark:border-amber-500/40 dark:bg-amber-500/10">
+          <p className="font-semibold text-amber-800 dark:text-amber-300">
+            Postponed{' '}
+            {event.eventDate
+              ? `to ${formatEventDate(event.eventDate, event.endDate)}`
+              : '· new date to be announced'}
+          </p>
+          <p className="text-foreground/80 mt-1">
+            {event.postponedFromDate
+              ? `It was due on ${formatEventDate(event.postponedFromDate, null)}. `
+              : ''}
+            While it is postponed, everyone who paid for a ticket is emailed
+            whenever you are paid out.
+          </p>
+          {event.postponementNote ? (
+            <p className="text-muted-foreground mt-1 whitespace-pre-line">
+              Your message: {event.postponementNote}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {canPostpone ? (
+        <PostponeEventDialog
+          open={postponeOpen}
+          onOpenChange={setPostponeOpen}
+          eventId={event.id}
+          currentDate={event.eventDate}
+          currentTime={event.eventTime}
+          recipients={data.postponementRecipients}
+        />
+      ) : null}
 
       <HeroCard
         status={status}

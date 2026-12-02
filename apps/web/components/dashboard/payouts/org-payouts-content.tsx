@@ -36,9 +36,7 @@ function formatDateTime(value: Date): string {
 
 export function OrgPayoutsContent() {
   const trpc = useTRPC()
-  const { data, isLoading } = useQuery(
-    trpc.org.payouts.overview.queryOptions()
-  )
+  const { data, isLoading } = useQuery(trpc.org.payouts.overview.queryOptions())
   const [accountOpen, setAccountOpen] = useState(false)
   const [withdrawOpen, setWithdrawOpen] = useState(false)
 
@@ -133,8 +131,8 @@ export function OrgPayoutsContent() {
       {summary && summary.availableMinor < 0 ? (
         <p className="border-destructive/30 bg-destructive/5 text-foreground rounded-xl border px-4 py-3 text-sm">
           Your balance is {formatNaira(summary.availableMinor)}: a refund or
-          correction came in after money had already been paid out. New
-          earnings cover it first.
+          correction came in after money had already been paid out. New earnings
+          cover it first.
         </p>
       ) : null}
 
@@ -142,7 +140,11 @@ export function OrgPayoutsContent() {
         <section className="border-border bg-card flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-5">
           <div className="flex min-w-0 items-start gap-3">
             <span className="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-xl">
-              <HugeiconsIcon icon={BankIcon} className="size-5" strokeWidth={1.8} />
+              <HugeiconsIcon
+                icon={BankIcon}
+                className="size-5"
+                strokeWidth={1.8}
+              />
             </span>
             {account ? (
               <div className="flex min-w-0 flex-col gap-0.5">
@@ -200,6 +202,7 @@ export function OrgPayoutsContent() {
           withdrawableMinor={summary.withdrawableMinor}
           minPayoutMinor={data.rules.minPayoutMinor}
           account={account}
+          postponedEvents={data.postponedEvents}
         />
       ) : null}
     </div>
@@ -357,7 +360,9 @@ function PayoutHistory({
                   {p.paidAt ? ` · paid ${formatShortDate(p.paidAt)}` : ''}
                 </span>
                 {p.note ? (
-                  <span className="text-muted-foreground text-xs">{p.note}</span>
+                  <span className="text-muted-foreground text-xs">
+                    {p.note}
+                  </span>
                 ) : null}
               </div>
               {canCancel && p.canCancel ? (

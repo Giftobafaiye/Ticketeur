@@ -8,6 +8,8 @@ import {
   type PayoutStatus,
 } from '../schema/payouts'
 
+import { enqueuePayoutNotices } from '../notices'
+
 import { COMMITTED_PAYOUT_STATUSES, OPEN_PAYOUT_STATUSES } from './constants'
 import { newPayoutRowId } from './references'
 
@@ -114,7 +116,10 @@ export async function transitionPayout(
     .for('update')
     .limit(1)
   if (!current) return { ok: false, reason: 'not_found' }
-  if (!args.from.includes(current.status) || !canTransition(current.status, args.to)) {
+  if (
+    !args.from.includes(current.status) ||
+    !canTransition(current.status, args.to)
+  ) {
     return { ok: false, reason: 'wrong_status', status: current.status }
   }
 
@@ -133,6 +138,14 @@ export async function transitionPayout(
     note: args.note ?? '',
     now,
   })
+
+  // The organizer has been funded. Buyers of their postponed events are told,
+  // and the emails are queued in this transaction, so no path can mark a
+  // payout paid without them (packages/db/src/notices). Sending happens after
+  // commit, from the web app.
+  if (args.to === 'paid') {
+    await enqueuePayoutNotices(tx, row)
+  }
   return { ok: true, payout: row, from: current.status }
 }
 

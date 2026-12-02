@@ -58,9 +58,15 @@ export function PayoutDetail({ id }: { id: string }) {
     void queryClient.invalidateQueries({
       queryKey: trpc.admin.payouts.byId.queryKey({ id }),
     })
-    void queryClient.invalidateQueries({ queryKey: trpc.admin.payouts.list.queryKey() })
-    void queryClient.invalidateQueries({ queryKey: trpc.admin.payouts.stats.queryKey() })
-    void queryClient.invalidateQueries({ queryKey: trpc.admin.payouts.openCount.queryKey() })
+    void queryClient.invalidateQueries({
+      queryKey: trpc.admin.payouts.list.queryKey(),
+    })
+    void queryClient.invalidateQueries({
+      queryKey: trpc.admin.payouts.stats.queryKey(),
+    })
+    void queryClient.invalidateQueries({
+      queryKey: trpc.admin.payouts.openCount.queryKey(),
+    })
   }
 
   if (isLoading) {
@@ -107,10 +113,53 @@ export function PayoutDetail({ id }: { id: string }) {
         ) : null}
       </header>
 
+      {payout.status === 'paid' &&
+      data.buyerNotices.sent +
+        data.buyerNotices.pending +
+        data.buyerNotices.failed >
+        0 ? (
+        <div className="border-border/60 bg-background rounded-xl border px-4 py-3 text-sm">
+          <p className="text-foreground font-semibold">
+            Buyers of postponed events were told
+          </p>
+          <p className="text-muted-foreground mt-0.5">
+            {data.buyerNotices.sent} sent
+            {data.buyerNotices.pending > 0
+              ? ` · ${data.buyerNotices.pending} still sending`
+              : ''}
+            {data.buyerNotices.failed > 0
+              ? ` · ${data.buyerNotices.failed} failed`
+              : ''}
+          </p>
+        </div>
+      ) : payout.status !== 'paid' && data.postponedEvents.length > 0 ? (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm dark:border-amber-500/40 dark:bg-amber-500/10">
+          <p className="font-semibold text-amber-800 dark:text-amber-300">
+            This organizer has{' '}
+            {data.postponedEvents.length === 1
+              ? 'a postponed event'
+              : 'postponed events'}
+          </p>
+          <p className="text-foreground/80 mt-0.5">
+            When this is paid, everyone who paid for a ticket to{' '}
+            {data.postponedEvents
+              .map(
+                (e) =>
+                  `${e.title} (${e.payingBuyers} ${e.payingBuyers === 1 ? 'buyer' : 'buyers'})`
+              )
+              .join(', ')}{' '}
+            is emailed that the organizer has been paid. No amount is shared.
+          </p>
+        </div>
+      ) : null}
+
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Card title="Pay to">
           <Row label="Account name" value={payout.accountName} strong />
-          <Row label="Bank" value={`${payout.bankName} (code ${payout.bankCode})`} />
+          <Row
+            label="Bank"
+            value={`${payout.bankName} (code ${payout.bankCode})`}
+          />
           <div className="flex items-center justify-between gap-3 text-sm">
             <span className="text-muted-foreground">Account number</span>
             <span className="flex items-center gap-2">
@@ -129,11 +178,19 @@ export function PayoutDetail({ id }: { id: string }) {
               </button>
             </span>
           </div>
-          <span className={cn('w-fit rounded-md px-2 py-0.5 text-xs font-semibold', match.tone)}>
+          <span
+            className={cn(
+              'w-fit rounded-md px-2 py-0.5 text-xs font-semibold',
+              match.tone
+            )}
+          >
             {match.label}
           </span>
           <p className="text-muted-foreground text-xs">
-            Profile: {profile ? [profile.orgName, profile.name].filter(Boolean).join(' · ') : 'account deleted'}
+            Profile:{' '}
+            {profile
+              ? [profile.orgName, profile.name].filter(Boolean).join(' · ')
+              : 'account deleted'}
           </p>
           {data.accountAgeHours !== null ? (
             <p
@@ -154,11 +211,27 @@ export function PayoutDetail({ id }: { id: string }) {
         </Card>
 
         <Card title="Their balance">
-          <Row label="Earned in total" value={formatNaira(balance.earnedMinor)} />
-          <Row label="Adjustments" value={formatNaira(balance.adjustmentsMinor)} />
-          <Row label="Paid out before" value={formatNaira(balance.paidOutMinor)} />
-          <Row label="In progress (incl. this)" value={formatNaira(balance.inProgressMinor)} />
-          <Row label="Available after this" value={formatNaira(balance.availableMinor)} strong />
+          <Row
+            label="Earned in total"
+            value={formatNaira(balance.earnedMinor)}
+          />
+          <Row
+            label="Adjustments"
+            value={formatNaira(balance.adjustmentsMinor)}
+          />
+          <Row
+            label="Paid out before"
+            value={formatNaira(balance.paidOutMinor)}
+          />
+          <Row
+            label="In progress (incl. this)"
+            value={formatNaira(balance.inProgressMinor)}
+          />
+          <Row
+            label="Available after this"
+            value={formatNaira(balance.availableMinor)}
+            strong
+          />
           <span
             className={cn(
               'w-fit rounded-md px-2 py-0.5 text-xs font-semibold',
@@ -167,7 +240,9 @@ export function PayoutDetail({ id }: { id: string }) {
                 : 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-400'
             )}
           >
-            {data.covers ? 'Balance covers this' : 'Balance does not cover this'}
+            {data.covers
+              ? 'Balance covers this'
+              : 'Balance does not cover this'}
           </span>
         </Card>
       </section>
@@ -181,7 +256,9 @@ export function PayoutDetail({ id }: { id: string }) {
       <Actions
         id={id}
         data={data}
-        latestReference={data.transfers[data.transfers.length - 1]?.reference ?? null}
+        latestReference={
+          data.transfers[data.transfers.length - 1]?.reference ?? null
+        }
         onDone={refresh}
       />
 
@@ -207,7 +284,9 @@ export function PayoutDetail({ id }: { id: string }) {
                 <span className="text-muted-foreground font-mono text-xs">
                   {t.reference}
                   {t.flwTransferId ? ` · Flutterwave #${t.flwTransferId}` : ''}
-                  {t.feeMinor !== null ? ` · fee ${formatNaira(t.feeMinor)}` : ''}
+                  {t.feeMinor !== null
+                    ? ` · fee ${formatNaira(t.feeMinor)}`
+                    : ''}
                 </span>
                 {t.completeMessage || t.lastError ? (
                   <span className="text-muted-foreground text-xs">
@@ -221,7 +300,9 @@ export function PayoutDetail({ id }: { id: string }) {
       ) : null}
 
       <section className="flex flex-col gap-3">
-        <h2 className="font-heading text-foreground text-lg font-semibold">History</h2>
+        <h2 className="font-heading text-foreground text-lg font-semibold">
+          History
+        </h2>
         <ol className="flex flex-col gap-2">
           {data.history.map((h) => (
             <li
@@ -237,7 +318,9 @@ export function PayoutDetail({ id }: { id: string }) {
                   · {h.actorName || h.actorType}
                 </span>
                 {h.note ? (
-                  <span className="text-muted-foreground block text-xs">{h.note}</span>
+                  <span className="text-muted-foreground block text-xs">
+                    {h.note}
+                  </span>
                 ) : null}
               </span>
               <span className="text-muted-foreground text-xs">
@@ -251,20 +334,38 @@ export function PayoutDetail({ id }: { id: string }) {
   )
 }
 
-function Card({ title, children }: { title: string; children: React.ReactNode }) {
+function Card({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
   return (
     <div className="border-border/60 bg-background flex flex-col gap-3 rounded-2xl border p-5">
-      <h2 className="font-heading text-foreground text-base font-semibold">{title}</h2>
+      <h2 className="font-heading text-foreground text-base font-semibold">
+        {title}
+      </h2>
       {children}
     </div>
   )
 }
 
-function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+function Row({
+  label,
+  value,
+  strong,
+}: {
+  label: string
+  value: string
+  strong?: boolean
+}) {
   return (
     <div className="flex items-center justify-between gap-3 text-sm">
       <span className="text-muted-foreground">{label}</span>
-      <span className={cn('text-foreground text-right', strong && 'font-semibold')}>
+      <span
+        className={cn('text-foreground text-right', strong && 'font-semibold')}
+      >
         {value}
       </span>
     </div>
@@ -321,7 +422,8 @@ function Actions({
         setReference('')
         onDone()
       },
-      onError: (err) => toast.error('Could not record it', { description: err.message }),
+      onError: (err) =>
+        toast.error('Could not record it', { description: err.message }),
     })
   )
   const reject = useMutation(
@@ -331,7 +433,8 @@ function Actions({
         setReason('')
         onDone()
       },
-      onError: (err) => toast.error('Could not reject', { description: err.message }),
+      onError: (err) =>
+        toast.error('Could not reject', { description: err.message }),
     })
   )
 
@@ -341,7 +444,8 @@ function Actions({
         toast.success('Sending again as a new attempt')
         onDone()
       },
-      onError: (err) => toast.error('Could not retry', { description: err.message }),
+      onError: (err) =>
+        toast.error('Could not retry', { description: err.message }),
     })
   )
   const [typedReference, setTypedReference] = useState('')
@@ -375,7 +479,9 @@ function Actions({
 
   return (
     <section className="border-border/60 bg-background flex flex-col gap-5 rounded-2xl border p-5">
-      <h2 className="font-heading text-foreground text-base font-semibold">Decide</h2>
+      <h2 className="font-heading text-foreground text-base font-semibold">
+        Decide
+      </h2>
 
       {actions.canResolveUnconfirmed && latestReference ? (
         <div className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-500/40 dark:bg-amber-500/10">
@@ -394,16 +500,24 @@ function Actions({
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              disabled={typedReference.trim() !== latestReference || resolve.isPending}
+              disabled={
+                typedReference.trim() !== latestReference || resolve.isPending
+              }
               onClick={() =>
-                resolve.mutate({ id, outcome: 'paid', reference: typedReference.trim() })
+                resolve.mutate({
+                  id,
+                  outcome: 'paid',
+                  reference: typedReference.trim(),
+                })
               }
             >
               It was paid
             </Button>
             <Button
               variant="destructive"
-              disabled={typedReference.trim() !== latestReference || resolve.isPending}
+              disabled={
+                typedReference.trim() !== latestReference || resolve.isPending
+              }
               onClick={() =>
                 resolve.mutate({
                   id,
@@ -424,7 +538,10 @@ function Actions({
 
       {actions.canRetry ? (
         <div className="flex flex-wrap items-center gap-3">
-          <Button disabled={retry.isPending} onClick={() => retry.mutate({ id })}>
+          <Button
+            disabled={retry.isPending}
+            onClick={() => retry.mutate({ id })}
+          >
             {retry.isPending ? 'Retrying…' : `Retry transfer of ${amount}`}
           </Button>
           <span className="text-muted-foreground text-sm">
@@ -496,10 +613,13 @@ function Actions({
           className="flex flex-col gap-2"
           onSubmit={(e) => {
             e.preventDefault()
-            if (reason.trim().length >= 3) reject.mutate({ id, reason: reason.trim() })
+            if (reason.trim().length >= 3)
+              reject.mutate({ id, reason: reason.trim() })
           }}
         >
-          <label className="text-foreground text-sm font-semibold">Reject</label>
+          <label className="text-foreground text-sm font-semibold">
+            Reject
+          </label>
           <Textarea
             value={reason}
             onChange={(e) => setReason(e.target.value)}

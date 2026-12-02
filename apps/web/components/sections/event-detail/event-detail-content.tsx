@@ -13,6 +13,7 @@ import {
 } from '@/lib/event-display'
 
 import { EventHero } from '@/components/sections/event-detail/event-hero'
+import { PostponedBanner } from '@/components/sections/event-detail/postponed-banner'
 import { EventTabs } from '@/components/sections/event-detail/event-tabs'
 import { EventContests } from '@/components/sections/event-detail/event-contests'
 import { EventForms } from '@/components/sections/event-detail/event-forms'
@@ -83,6 +84,15 @@ export function EventDetailContent({ slug }: { slug: string }) {
   return (
     <>
       <EventHero event={detail} />
+      {!ended && (event.postponedAt || !event.eventDate) ? (
+        <PostponedBanner
+          eventDate={event.eventDate}
+          endDate={event.endDate}
+          eventTime={event.eventTime}
+          postponedFromDate={event.postponedFromDate}
+          note={event.postponementNote}
+        />
+      ) : null}
       {ended ? (
         // A finished event is a glimpse of what was hosted — what it was and
         // what it offered — not the full page: nothing to buy, apply to or

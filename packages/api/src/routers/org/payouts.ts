@@ -14,6 +14,7 @@ import {
   transitionPayout,
   type PayoutActor,
 } from '@ticketur/db/payouts'
+import { loadPostponedEvents } from '@ticketur/db/notices'
 import { env } from '@ticketur/env/core'
 
 import { createTRPCRouter, organizerProcedure } from '../../trpc'
@@ -84,7 +85,10 @@ const accountNumber = z
   .transform((value) => value.replace(/\s+/g, ''))
   .pipe(z.string().regex(/^\d{10}$/, 'Account numbers are 10 digits.'))
 const accountInput = z.object({ bankCode, accountNumber })
-const code = z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code.')
+const code = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, 'Enter the 6-digit code.')
 // Kobo. The ceiling only keeps a typo out of integer overflow territory.
 const amountMinor = z.number().int().positive().max(100_000_000_000)
 
@@ -232,10 +236,11 @@ export const orgPayoutsRouter = createTRPCRouter({
   overview: organizerProcedure.query(async ({ ctx }) => {
     const organizerId = ctx.session.user.id
     const mode = payoutsMode()
-    const [summary, account, recent] = await Promise.all([
+    const [summary, account, recent, postponed] = await Promise.all([
       loadOrganizerBalance(ctx.db, organizerId),
       loadActiveAccount(ctx.db, organizerId),
       loadRecentPayouts(ctx.db, organizerId),
+      loadPostponedEvents(ctx.db, organizerId),
     ])
 
     return {
@@ -265,6 +270,16 @@ export const orgPayoutsRouter = createTRPCRouter({
       })),
       account: organizerAccountView(account),
       payouts: recent.map(organizerPayoutView),
+      // Postponed events with paying buyers: each of those buyers is emailed
+      // when a withdrawal is paid, and the organizer is told so beforehand.
+      postponedEvents: postponed
+        .filter((e) => e.payingBuyers > 0)
+        .map((e) => ({
+          id: e.id,
+          title: e.title,
+          eventDate: e.eventDate,
+          payingBuyers: e.payingBuyers,
+        })),
     }
   }),
 
@@ -350,7 +365,10 @@ export const orgPayoutsRouter = createTRPCRouter({
       )
       const now = new Date()
 
-      let saved: { account: typeof payoutAccounts.$inferSelect; changed: boolean }
+      let saved: {
+        account: typeof payoutAccounts.$inferSelect
+        changed: boolean
+      }
       try {
         saved = await ctx.db.transaction(async (tx) => {
           const [current] = await tx
@@ -395,7 +413,9 @@ export const orgPayoutsRouter = createTRPCRouter({
             changed = true
           }
 
-          if (!(await consumePayoutCode(tx, { codeId: verified.codeId, now }))) {
+          if (
+            !(await consumePayoutCode(tx, { codeId: verified.codeId, now }))
+          ) {
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'That code was already used. Ask for a new one.',
@@ -581,7 +601,9 @@ export const orgPayoutsRouter = createTRPCRouter({
             actor,
             now,
           })
-          if (!(await consumePayoutCode(tx, { codeId: verified.codeId, now }))) {
+          if (
+            !(await consumePayoutCode(tx, { codeId: verified.codeId, now }))
+          ) {
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'That code was already used. Ask for a new one.',
@@ -622,7 +644,10 @@ export const orgPayoutsRouter = createTRPCRouter({
           )
           .limit(1)
         if (!own) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Withdrawal not found' })
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Withdrawal not found',
+          })
         }
         return transitionPayout(tx, {
           payoutId: input.payoutId,

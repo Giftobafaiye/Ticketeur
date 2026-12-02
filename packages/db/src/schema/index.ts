@@ -134,3 +134,5 @@ export type {
   SeatClaimReleaseReason,
   InventoryActorType,
 } from './seating'
+export { eventNotices } from './notices'
+export type { EventNoticeKind, EventNoticeStatus } from './notices'
