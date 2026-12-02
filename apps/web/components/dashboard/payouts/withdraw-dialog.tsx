@@ -31,12 +31,19 @@ export function WithdrawDialog({
   withdrawableMinor,
   minPayoutMinor,
   account,
+  postponedEvents = [],
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   withdrawableMinor: number
   minPayoutMinor: number
-  account: { bankName: string; accountNumberMasked: string; accountName: string }
+  account: {
+    bankName: string
+    accountNumberMasked: string
+    accountName: string
+  }
+  // Postponed events whose paying buyers are emailed when this is paid.
+  postponedEvents?: { id: string; title: string; payingBuyers: number }[]
 }) {
   const trpc = useTRPC()
   const queryClient = useQueryClient()
@@ -117,8 +124,11 @@ export function WithdrawDialog({
             <DialogHeader>
               <DialogTitle>Withdraw earnings</DialogTitle>
               <DialogDescription>
-                To <span className="text-foreground font-semibold">{accountLabel}</span>.
-                Our team reviews every withdrawal before it is sent.
+                To{' '}
+                <span className="text-foreground font-semibold">
+                  {accountLabel}
+                </span>
+                . Our team reviews every withdrawal before it is sent.
               </DialogDescription>
             </DialogHeader>
 
@@ -143,17 +153,47 @@ export function WithdrawDialog({
                 <button
                   type="button"
                   className="text-primary font-semibold hover:underline"
-                  onClick={() => setAmount(String(Math.floor(withdrawableMinor / 100)))}
+                  onClick={() =>
+                    setAmount(String(Math.floor(withdrawableMinor / 100)))
+                  }
                   disabled={busy}
                 >
                   Withdraw all
                 </button>
               </div>
-              {problem ? <p className="text-destructive text-sm">{problem}</p> : null}
+              {problem ? (
+                <p className="text-destructive text-sm">{problem}</p>
+              ) : null}
             </div>
 
+            {postponedEvents.length > 0 ? (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
+                <p className="font-semibold">
+                  You have{' '}
+                  {postponedEvents.length === 1
+                    ? 'a postponed event'
+                    : 'postponed events'}
+                  .
+                </p>
+                <p className="mt-0.5">
+                  When this withdrawal is paid, we email everyone who paid for a
+                  ticket to{' '}
+                  {postponedEvents
+                    .map(
+                      (e) =>
+                        `${e.title} (${e.payingBuyers} ${e.payingBuyers === 1 ? 'buyer' : 'buyers'})`
+                    )
+                    .join(', ')}{' '}
+                  to let them know you have been paid. The amount is not shared.
+                </p>
+              </div>
+            ) : null}
+
             <DialogFooter>
-              <Button type="submit" disabled={!amount || Boolean(problem) || busy}>
+              <Button
+                type="submit"
+                disabled={!amount || Boolean(problem) || busy}
+              >
                 {sendCode.isPending ? 'Sending…' : 'Email me a code'}
               </Button>
             </DialogFooter>
