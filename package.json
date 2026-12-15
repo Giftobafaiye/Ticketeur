@@ -14,11 +14,11 @@
   "devDependencies": {
     "@ticketur/eslint-config": "workspace:*",
     "@ticketur/typescript-config": "workspace:*",
-    "@types/node": "^26.6.11",
-    "prettier": "^3.10.1",
+    "@types/node": "^26.6.12",
+    "prettier": "^3.10.2",
     "prettier-plugin-tailwindcss": "^0.8.1",
-    "shadcn": "^4.23.1",
-    "turbo": "^2.11.13",
+    "shadcn": "^4.24.1",
+    "turbo": "^2.11.14",
     "typescript": "7.0.2"
   },
   "packageManager": "pnpm@12.5.1"
