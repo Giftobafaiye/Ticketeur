@@ -17,9 +17,9 @@
     "@ticketur/auth": "workspace:*",
     "@ticketur/db": "workspace:*",
     "@ticketur/env": "workspace:*",
-    "@trigger.dev/sdk": "4.8.10",
-    "@trpc/server": "^11.32.2",
-    "@vercel/blob": "^2.9.0",
+    "@trigger.dev/sdk": "4.9.10",
+    "@trpc/server": "^11.37.2",
+    "@vercel/blob": "^3.0.0",
     "date-fns": "^4.4.0",
     "drizzle-orm": "^0.45.4",
     "pdfkit": "^0.21.0",
@@ -30,9 +30,9 @@
   "devDependencies": {
     "@ticketur/eslint-config": "workspace:*",
     "@ticketur/typescript-config": "workspace:*",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/pdfkit": "^0.17.7",
     "@types/qrcode": "^1.5.6",
-    "typescript": "^6.0.3"
+    "typescript": "^7.1.2"
   }
 }
